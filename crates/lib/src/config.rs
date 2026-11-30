@@ -237,12 +237,18 @@ impl Config {
 	///
 	/// Notifications carry no configuration revision and may be coalesced. To wait for a change,
 	/// subscribe before making it, then call `.changed().await`.
+	/// See [`Self::pathset`] for event delivery during watch changes.
 	#[must_use]
 	pub fn fs_ready(&self) -> watch::Receiver<()> {
 		self.fs_ready.subscribe()
 	}
 
 	/// Set the pathset to be watched.
+	///
+	/// Changing the pathset can drop pending events, including on roots that remain watched.
+	/// Applications that maintain an index of watched files should rescan all watched roots after
+	/// applying a pathset change. [`Self::fs_ready`] reports when the worker has applied the latest
+	/// observed configuration.
 	pub fn pathset<I, P>(&self, pathset: I) -> &Self
 	where
 		I: IntoIterator<Item = P>,
