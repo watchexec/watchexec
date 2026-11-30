@@ -142,7 +142,7 @@ pub struct EventsArgs {
 		long,
 		short = 'I',
 		help_heading = OPTSET_EVENTS,
-		display_order = 90,
+		display_order = 91,
 	)]
 	pub interactive: bool,
 
@@ -157,7 +157,7 @@ pub struct EventsArgs {
 	#[arg(
 		long,
 		help_heading = OPTSET_EVENTS,
-		display_order = 91,
+		display_order = 51,
 	)]
 	pub exit_on_error: bool,
 
@@ -175,10 +175,10 @@ pub struct EventsArgs {
 
 	/// Include existing paths in the first event emission
 	///
-	/// With 'create', paths found while setting up the watches are emitted as create events. This
-	/// is a best-effort startup snapshot, not an atomic view of the filesystem. Non-recursive
-	/// watches include their direct children. Directory pruning and symlink following use the
-	/// same rules as watching.
+	/// Currently, 'create' is the only supported kind. Paths found while setting up the watches are
+	/// emitted as create events. This is a best-effort startup snapshot, not an atomic view of the
+	/// filesystem. Non-recursive watches include their direct children. Directory pruning and symlink
+	/// following use the same rules as watching.
 	///
 	/// Initial events only affect event output: they do not trigger commands or pass through event
 	/// filters, debouncing, or throttling. With '--postpone', they accompany the first normal
@@ -188,7 +188,7 @@ pub struct EventsArgs {
 		long,
 		help_heading = OPTSET_EVENTS,
 		value_name = "KIND",
-		display_order = 162,
+		display_order = 90,
 	)]
 	pub initial_events: Option<InitialEvents>,
 
