@@ -7,16 +7,16 @@ watchexec - Execute commands when watched files change
 **watchexec** \[**\--bell**\] \[**-c**\|**\--clear**\]
 \[**\--completions**\] \[**\--color**\] \[**-d**\|**\--debounce**\]
 \[**\--delay-run**\] \[**-e**\|**\--exts**\] \[**-E**\|**\--env**\]
-\[**\--emit-events-to**\] \[**-f**\|**\--filter**\] \[**\--socket**\]
-\[**\--filter-file**\] \[**-j**\|**\--filter-prog**\]
-\[**\--fs-events**\] \[**-i**\|**\--ignore**\]
-\[**-I**\|**\--interactive**\] \[**\--exit-on-error**\]
-\[**\--ignore-file**\] \[**\--ignore-nothing**\] \[**\--log-file**\]
-\[**\--manual**\] \[**\--map-signal**\] \[**-n **\]
-\[**-N**\|**\--notify**\] \[**\--no-default-ignore**\]
-\[**\--no-discover-ignore**\] \[**\--no-process-group**\]
-\[**\--no-global-ignore**\] \[**\--no-meta**\]
-\[**\--no-project-ignore**\] \[**\--no-vcs-ignore**\]
+\[**\--emit-events-to**\] \[**\--exit-on-error**\]
+\[**-f**\|**\--filter**\] \[**\--socket**\] \[**\--filter-file**\]
+\[**-j**\|**\--filter-prog**\] \[**\--fs-events**\]
+\[**-i**\|**\--ignore**\] \[**\--initial-events**\]
+\[**-I**\|**\--interactive**\] \[**\--ignore-file**\]
+\[**\--ignore-nothing**\] \[**\--log-file**\] \[**\--manual**\]
+\[**\--map-signal**\] \[**-n **\] \[**-N**\|**\--notify**\]
+\[**\--no-default-ignore**\] \[**\--no-discover-ignore**\]
+\[**\--no-process-group**\] \[**\--no-global-ignore**\]
+\[**\--no-meta**\] \[**\--no-project-ignore**\] \[**\--no-vcs-ignore**\]
 \[**-o**\|**\--on-busy-update**\] \[**\--only-emit-events**\]
 \[**\--poll**\] \[**\--print-events**\] \[**\--project-origin**\]
 \[**-p**\|**\--postpone**\] \[**-q**\|**\--quiet**\]
@@ -490,16 +490,6 @@ entirely. The \$WATCHEXEC_COMMON_PATH is also unintuitive, as
 demonstrated by the multiple confused queries that have landed in my
 inbox over the years.
 
-**-I**, **\--interactive**
-
-:   Respond to keypresses to quit, restart, stop, or pause
-
-In interactive mode, Watchexec listens for keypresses and responds to
-them. Currently supported keys are: \'r\' to restart the command, \'s\'
-to stop the running command, \'p\' to toggle pausing the watch, and
-\'q\' to quit. This requires a terminal (TTY) and puts stdin into raw
-mode, so the child process will not receive stdin input.
-
 **\--exit-on-error**
 
 :   Exit when the command has an error
@@ -512,6 +502,32 @@ non-success exit status.
 This is useful when running Watchexec in a process manager or container,
 where you want the container to restart when the command fails rather
 than hang waiting for file changes.
+
+**\--initial-events** *\<KIND\>*
+
+:   Include existing paths in the first event emission
+
+Currently, \'create\' is the only supported kind. Paths found while
+setting up the watches are emitted as create events. This is a
+best-effort startup snapshot, not an atomic view of the filesystem.
+Non-recursive watches include their direct children. Directory pruning
+and symlink following use the same rules as watching.
+
+Initial events only affect event output: they do not trigger commands or
+pass through event filters, debouncing, or throttling. With
+\'\--postpone\', they accompany the first normal emission instead of
+running the command at startup. Choose an output with
+\'\--emit-events-to\' or \'\--print-events\'.
+
+**-I**, **\--interactive**
+
+:   Respond to keypresses to quit, restart, stop, or pause
+
+In interactive mode, Watchexec listens for keypresses and responds to
+them. Currently supported keys are: \'r\' to restart the command, \'s\'
+to stop the running command, \'p\' to toggle pausing the watch, and
+\'q\' to quit. This requires a terminal (TTY) and puts stdin into raw
+mode, so the child process will not receive stdin input.
 
 **\--map-signal** *\<SIGNAL:SIGNAL\>*
 
