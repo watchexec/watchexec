@@ -2,7 +2,6 @@
 
 ## Next (YYYY-MM-DD)
 ## v8.5.0 (2026-12-02)
-## Next (YYYY-MM-DD)
 - Add `Config::on_initial_paths` to collect existing paths once, before the first filesystem readiness notification, using the watcher setup traversal.
 
 ## v8.4.4 (2026-10-05)
