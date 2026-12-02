@@ -5,6 +5,7 @@ set -euo pipefail
 export WATCHEXEC_BIN=${WATCHEXEC_BIN:-watchexec}
 python3 - <<'PY'
 import errno
+import fcntl
 import os
 import pty
 import re
@@ -17,6 +18,10 @@ import time
 from pathlib import Path
 
 clear_sequence = re.compile(rb"\x1b\[(?:2|3)J|\x1bc")
+
+
+def set_controlling_terminal():
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
 def check(clear_mode, startup_signal=False, interactive_start=False):
@@ -50,6 +55,8 @@ def check(clear_mode, startup_signal=False, interactive_start=False):
                  "--color=never", *extra, "-n", "--", "sh", "-c", "sleep 2"],
                 stdin=slave, stdout=slave, stderr=slave,
                 env=environment,
+                # macOS can report EOF after the wrapped command exits if the PTY has no controlling process.
+                start_new_session=True, preexec_fn=set_controlling_terminal,
             )
         except BaseException:
             os.close(master)
@@ -60,6 +67,16 @@ def check(clear_mode, startup_signal=False, interactive_start=False):
         selector = selectors.DefaultSelector()
         selector.register(master, selectors.EVENT_READ)
 
+        def read_output():
+            try:
+                chunk = os.read(master, 65536)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                return False
+            output.extend(chunk)
+            return bool(chunk)
+
         def read_until(condition, stage, probe_marker=False):
             deadline = time.monotonic() + 10
             while not condition():
@@ -69,14 +86,8 @@ def check(clear_mode, startup_signal=False, interactive_start=False):
                     ready_marker.write_text("ready")
                 if not selector.select(min(remaining, .05) if probe_marker else remaining):
                     continue
-                try:
-                    chunk = os.read(master, 65536)
-                except OSError as error:
-                    if error.errno != errno.EIO:
-                        raise
-                    chunk = b""
-                assert chunk, f"PTY closed at {stage}: {output!r}"
-                output.extend(chunk)
+                readable = read_output()
+                assert readable, f"PTY closed at {stage}: {output!r}"
 
         def wait_for_run(count):
             read_until(lambda: output.count(b"[Command was successful]") >= count,
@@ -119,14 +130,37 @@ def check(clear_mode, startup_signal=False, interactive_start=False):
             assert str(existing).encode() not in second, "Initial path was replayed"
         finally:
             process.terminate()
+            deadline = time.monotonic() + 5
+            send_terminal_eof = interactive_start
             try:
-                process.wait(timeout=5)
+                # Keep draining shutdown logs while watchexec exits.
+                while process.poll() is None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if selector.select(min(remaining, .05)) and not read_output():
+                        break
+                    if send_terminal_eof:
+                        # Once cooked mode is restored, release any pending stdin read.
+                        try:
+                            settings = termios.tcgetattr(master)
+                            if settings[3] & termios.ICANON:
+                                os.write(master, settings[6][termios.VEOF])
+                                send_terminal_eof = False
+                        except (OSError, termios.error) as error:
+                            if error.args[0] != errno.EIO:
+                                raise
+                            break
+                process.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-            selector.close()
-            os.close(master)
-        assert process.returncode == 0, process.returncode
+                pass
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                selector.close()
+                os.close(master)
+        assert process.returncode == 0, f"watchexec exited with {process.returncode}: {output!r}"
         case = f"{clear_mode} with delayed startup and signal" if startup_signal else clear_mode
         if interactive_start:
             case = f"{clear_mode} with postponed interactive first start"
