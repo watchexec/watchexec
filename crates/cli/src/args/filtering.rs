@@ -296,9 +296,14 @@ pub struct FilteringArgs {
 	///
 	///   'all(.tags[] | select(.kind == "path"); .absolute | test("[.]test[.]js$")) | not'
 	///
-	/// Pass any event that creates a file:
+	/// Pass filesystem creation events.
 	///
 	///   'any(.tags[] | select(.kind == "fs"); .simple == "create")'
+	///
+	/// Filter out events whose paths are all known directories. This accepts events without
+	/// paths and events with an unknown file type, such as some removals.
+	///
+	///   '[.tags[] | select(.kind == "path")] | (length == 0 or any(.[]; .filetype != "dir"))'
 	///
 	/// Pass events that touch executable files:
 	///
