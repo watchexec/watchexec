@@ -107,13 +107,17 @@ pub struct FilteringArgs {
 	///   - Git: .gitignore at project root and child directories, .git/info/exclude, and the file pointed to by `core.excludesFile` in .git/config.
 	///   - Mercurial: .hgignore at project root and child directories.
 	///   - Bazaar: .bzrignore at project root.
-	///   - Darcs: _darcs/prefs/boring
+	///   - Darcs: _darcs/prefs/boring, read as Git ignore patterns.
 	///   - Fossil: .fossil-settings/ignore-glob
 	///   - Ripgrep/Watchexec/generic: .ignore at project root and child directories.
 	///
 	/// VCS ignore files (Git, Mercurial, Bazaar, Darcs, Fossil) are only used if the corresponding
 	/// VCS is discovered to be in use for the project/origin. For example, a .bzrignore in a Git
 	/// repository will be discarded.
+	///
+	/// Watchexec reads only the default Darcs ignore path. To use a separate ignore file in a
+	/// Darcs project, write Git ignore patterns in that file and pass
+	/// '--no-vcs-ignore --ignore-file PATH'.
 	#[arg(
 		long,
 		help_heading = OPTSET_FILTERING,
