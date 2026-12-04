@@ -300,8 +300,9 @@ impl Signal {
 	/// assert_eq!(Signal::ForceStop, Signal::from_windows_str("Stop").unwrap());
 	/// ```
 	///
-	/// Using [`FromStr`] is recommended for practical use, as it will fall back to parsing as a
-	/// unix signal, which can be helpful for portability.
+	/// Using [`FromStr`] is recommended for practical use, as it will also parse unix signals, which
+	/// can be helpful for portability. On unix, [`FromStr`] gives unix signal names precedence, so
+	/// `STOP` is parsed as `SIGSTOP` there.
 	pub fn from_windows_str(s: &str) -> Result<Self, SignalParseError> {
 		match s.to_ascii_uppercase().as_str() {
 			"CTRL-CLOSE" | "CTRL+CLOSE" | "CLOSE" => Ok(Self::Hangup),
@@ -318,7 +319,17 @@ impl FromStr for Signal {
 	type Err = SignalParseError;
 
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
-		Self::from_windows_str(s).or_else(|err| Self::from_unix_str(s).map_err(|_| err))
+		// Try the current platform's names first: "STOP" is SIGSTOP on unix, but a forced stop
+		// (which is SIGKILL) as a Windows control name.
+		#[cfg(unix)]
+		{
+			Self::from_unix_str(s).or_else(|err| Self::from_windows_str(s).map_err(|_| err))
+		}
+
+		#[cfg(not(unix))]
+		{
+			Self::from_windows_str(s).or_else(|err| Self::from_unix_str(s).map_err(|_| err))
+		}
 	}
 }
 
@@ -467,6 +478,22 @@ mod tests {
 			assert_eq!(Signal::from_unix_str(name).unwrap(), signal);
 			assert_eq!(signal.to_string(), name);
 		}
+	}
+
+	#[cfg(all(unix, feature = "fromstr"))]
+	#[test]
+	fn from_str_prefers_unix_names_on_unix() {
+		assert_eq!("STOP".parse::<Signal>().unwrap(), Signal::Suspend);
+		assert_eq!("stop".parse::<Signal>().unwrap(), Signal::Suspend);
+		assert_eq!("SIGSTOP".parse::<Signal>().unwrap(), Signal::Suspend);
+		assert_eq!("KILL".parse::<Signal>().unwrap(), Signal::ForceStop);
+
+		// Windows-only names still parse.
+		assert_eq!("FORCE-STOP".parse::<Signal>().unwrap(), Signal::ForceStop);
+		assert_eq!("CTRL+C".parse::<Signal>().unwrap(), Signal::Interrupt);
+		assert_eq!("ctrl-break".parse::<Signal>().unwrap(), Signal::Terminate);
+
+		assert!("NOTASIGNAL".parse::<Signal>().is_err());
 	}
 
 	#[cfg(unix)]
