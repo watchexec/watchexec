@@ -749,6 +749,10 @@ pattern will be excluded. Multiple patterns can be given by repeating
 the option. Events that are not from files (e.g. signals, keyboard
 events) will pass through untouched.
 
+To ignore a directory at the project root and all its contents, use a
+pattern like `/target/`. A pattern like `/target/**` only matches its
+contents, so an event for the directory itself can still pass through.
+
 **\--ignore-file** *\<PATH\>*
 
 :   Files to load ignores from
