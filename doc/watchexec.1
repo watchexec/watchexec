@@ -474,6 +474,8 @@ This may apply filtering at the kernel level when possible, which can be more ef
 Filename patterns to filter out
 
 Provide a glob\-like filter pattern, and events for files matching the pattern will be excluded. Multiple patterns can be given by repeating the option. Events that are not from files (e.g. signals, keyboard events) will pass through untouched.
+
+To ignore a directory at the project root and all its contents, use a pattern like \*(Aq/target/\*(Aq. A pattern like \*(Aq/target/**\*(Aq only matches its contents, so an event for the directory itself can still pass through.
 .TP
 \fB\-\-ignore\-file\fR \fI<PATH>\fR
 Files to load ignores from
