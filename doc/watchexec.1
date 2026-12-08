@@ -516,7 +516,7 @@ Supported global ignore files
   \- Watchexec: the first found of $XDG_CONFIG_HOME/watchexec/ignore, %APPDATA%/watchexec/ignore, %USERPROFILE%/.watchexec/ignore, $HOME/.watchexec/ignore.
 
 Like for project files, Git and Bazaar global files will only be used for the corresponding
-VCS as used in the project.
+VCS as used in the project, and all of these files are read as Git ignore patterns.
 .TP
 \fB\-\-no\-meta\fR
 Don\*(Aqt emit fs events for metadata changes
@@ -543,6 +543,12 @@ Supported project ignore files:
 VCS ignore files (Git, Mercurial, Bazaar, Darcs, Fossil) are only used if the corresponding
 VCS is discovered to be in use for the project/origin. For example, a .bzrignore in a Git
 repository will be discarded.
+
+All of these files are read as Git ignore patterns, whichever tool they belong to. Other
+syntaxes are not supported, so Mercurial and Darcs regular expressions, Mercurial \*(Aqsyntax:\*(Aq
+lines, and Fossil\*(Aqs comma\-separated globs will not match as they would in those tools. To
+work around this, use \*(Aq\-\-no\-vcs\-ignore\*(Aq and write the patterns in Git ignore syntax to a
+file passed with \*(Aq\-\-ignore\-file\*(Aq.
 .TP
 \fB\-\-no\-vcs\-ignore\fR
 Don\*(Aqt load gitignores
