@@ -9,7 +9,10 @@ use super::macros::return_err;
 
 macro_rules! log_action {
 	($level:expr, $val:expr) => {
-		match $level.to_ascii_lowercase().as_str() {
+		let Val::Str(level) = $level else {
+			return_err!(Err(Error::str("invalid log level")));
+		};
+		match level.to_ascii_lowercase().as_str() {
 			"trace" => trace!("jaq: {}", $val),
 			"debug" => debug!("jaq: {}", $val),
 			"info" => info!("jaq: {}", $val),
@@ -26,14 +29,14 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 			"log",
 			v(1),
 			Native::new(|_, (mut ctx, val): (Ctx<'_, Val>, _)| {
-				let level = ctx.pop_var().to_string();
+				let level = ctx.pop_var();
 				log_action!(level, val);
 
 				// passthrough
 				Box::new(once(Ok(val)))
 			})
 			.with_update(|_, (mut ctx, val), _| {
-				let level = ctx.pop_var().to_string();
+				let level = ctx.pop_var();
 				log_action!(level, val);
 
 				// passthrough

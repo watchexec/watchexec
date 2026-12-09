@@ -200,3 +200,13 @@ fn printing_passes_the_value_through() {
 	passes("[1] | printerr == [1]");
 	passes("[1] | printout | .[] == 1");
 }
+
+#[test]
+fn log_passes_the_value_through() {
+	passes(r#"[1] | log("debug") | .[] == 1"#);
+	for level in ["trace", "debug", "info", "warn", "error", "INFO"] {
+		passes(&format!(r#"{{"a": 1}} | log("{level}") == {{"a": 1}}"#));
+	}
+	fails(r#"log("loud")"#);
+	fails("log(1)");
+}
