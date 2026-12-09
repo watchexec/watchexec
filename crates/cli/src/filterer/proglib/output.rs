@@ -1,18 +1,18 @@
 use std::iter::once;
 
-use jaq_core::{Ctx, Error, Native};
-use jaq_json::Val;
-use jaq_std::{v, Filter};
+use jaq_core::{native::v, Native};
+use jaq_json::Error;
 use tracing::{debug, error, info, trace, warn};
 
-use super::macros::return_err;
+use super::{macros::return_err, Fun};
 
 macro_rules! log_action {
 	($level:expr, $val:expr) => {
-		let Val::Str(level) = $level else {
-			return_err!(Err(Error::str("invalid log level")));
+		let level = match jaq_std::ValT::as_utf8_bytes(&$level).map(std::str::from_utf8) {
+			Some(Ok(level)) => level.to_ascii_lowercase(),
+			_ => return_err!(Err(Error::str("invalid log level"))),
 		};
-		match level.to_ascii_lowercase().as_str() {
+		match level.as_str() {
 			"trace" => trace!("jaq: {}", $val),
 			"debug" => debug!("jaq: {}", $val),
 			"info" => info!("jaq: {}", $val),
@@ -23,19 +23,19 @@ macro_rules! log_action {
 	};
 }
 
-pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
+pub fn funs() -> [Fun; 3] {
 	[
 		(
 			"log",
 			v(1),
-			Native::new(|_, (mut ctx, val): (Ctx<'_, Val>, _)| {
+			Native::new(|(mut ctx, val)| {
 				let level = ctx.pop_var();
 				log_action!(level, val);
 
 				// passthrough
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (mut ctx, val), update| {
+			.with_update(|(mut ctx, val), update| {
 				let level = ctx.pop_var();
 				log_action!(level, val);
 				update(val)
@@ -44,11 +44,11 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 		(
 			"printout",
 			v(0),
-			Native::new(|_, (_, val)| {
+			Native::new(|(_, val)| {
 				println!("{val}");
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (_, val), update| {
+			.with_update(|(_, val), update| {
 				println!("{val}");
 				update(val)
 			}),
@@ -56,11 +56,11 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 		(
 			"printerr",
 			v(0),
-			Native::new(|_, (_, val)| {
+			Native::new(|(_, val)| {
 				eprintln!("{val}");
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (_, val), update| {
+			.with_update(|(_, val), update| {
 				eprintln!("{val}");
 				update(val)
 			}),

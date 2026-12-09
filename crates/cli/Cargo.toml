@@ -32,13 +32,11 @@ clearscreen = "5.0.0"
 dashmap = "6.1.0"
 dirs = "7.0.0"
 dunce = "1.0.4"
-foldhash = "0.1.5" # needs to be in sync with jaq's requirement
 futures = "0.3.29"
 humantime = "2.1.0"
-indexmap = "2.10.0" # needs to be in sync with jaq's requirement
-jaq-core = "2.1.0"
-jaq-json = { version = "1.1.0", features = ["serde_json"] }
-jaq-std = "2.1.0"
+jaq-core = "3.1.2"
+jaq-json = { version = "2.0.3", features = ["sync"] }
+jaq-std = "3.0.4"
 notify-rust = "4.11.7"
 serde_json = "1.0.138"
 tempfile = "3.16.0"

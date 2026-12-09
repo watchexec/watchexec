@@ -1,20 +1,21 @@
-use std::{fmt::Debug, path::PathBuf};
+use std::{fmt::Debug, path::PathBuf, sync::Arc};
 
 use jaq_core::{
 	load::{Arena, File, Loader},
-	Ctx, Filter, Native, RcIter,
+	unwrap_valr, Ctx, Vars,
 };
 use jaq_json::Val;
+use jaq_std::input::RcIter;
 use miette::{miette, IntoDiagnostic, Result, WrapErr};
 use tokio::io::AsyncReadExt;
 use tracing::{debug, trace};
 use watchexec_events::Event;
 
-use super::proglib::jaq_lib;
+use super::proglib::{jaq_lib, Data, DataKind, Filter};
 
 #[derive(Clone)]
 pub enum FilterProgram {
-	Jaq(Filter<Native<Val>>),
+	Jaq(Arc<Filter>),
 }
 
 impl Debug for FilterProgram {
@@ -55,8 +56,12 @@ impl FilterProgram {
 			PathBuf::from("$ORIGIN/../lib"),
 		];
 		let arena = Arena::default();
-		let loader =
-			Loader::new(jaq_std::defs().chain(jaq_json::defs())).with_std_read(&user_lib_paths);
+		let loader = Loader::new(
+			jaq_core::defs()
+				.chain(jaq_std::defs())
+				.chain(jaq_json::defs()),
+		)
+		.with_std_read(&user_lib_paths);
 		let modules = match loader.load(&arena, File { path, code: &code }) {
 			Ok(m) => m,
 			Err(errs) => {
@@ -72,18 +77,26 @@ impl FilterProgram {
 		let filter = jaq_lib()
 			.compile(modules)
 			.map_err(|errs| miette!("Failed to compile jaq program: {:?}", errs))?;
-		Ok(Self::Jaq(filter))
+		Ok(Self::Jaq(Arc::new(filter)))
 	}
 
 	pub(crate) fn run(&self, event: &Event) -> Result<bool> {
 		match self {
 			Self::Jaq(filter) => {
-				let inputs = RcIter::new(std::iter::empty());
-				let val = serde_json::to_value(event)
+				let val = serde_json::to_vec(event)
 					.map_err(|err| miette!("failed to serialize event: {}", err))
-					.map(Val::from)?;
+					.and_then(|json| {
+						jaq_json::read::parse_single(&json)
+							.map_err(|err| miette!("failed to read serialized event: {}", err))
+					})?;
 
-				let mut results = filter.run((Ctx::new([], &inputs), val));
+				let inputs = RcIter::new(std::iter::empty());
+				let data = Data {
+					lut: &filter.lut,
+					inputs: &inputs,
+				};
+				let ctx = Ctx::<DataKind>::new(&data, Vars::new([]));
+				let mut results = filter.id.run((ctx, val)).map(unwrap_valr);
 				results
 					.next()
 					.ok_or_else(|| miette!("returned no value"))?
