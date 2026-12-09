@@ -210,3 +210,11 @@ fn log_passes_the_value_through() {
 	fails(r#"log("loud")"#);
 	fails("log(1)");
 }
+
+#[test]
+fn updates_go_through_printing_and_logging() {
+	passes(r#"(1 | log("debug") |= . + 1) == 2"#);
+	passes("(1 | printout |= . + 1) == 2");
+	passes("(1 | printerr |= . + 1) == 2");
+	passes(r#"({"a": 1} | .a |= (log("info") | . + 1)) == {"a": 2}"#);
+}

@@ -35,12 +35,10 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 				// passthrough
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (mut ctx, val), _| {
+			.with_update(|_, (mut ctx, val), update| {
 				let level = ctx.pop_var();
 				log_action!(level, val);
-
-				// passthrough
-				Box::new(once(Ok(val)))
+				update(val)
 			}),
 		),
 		(
@@ -50,9 +48,9 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 				println!("{val}");
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (_, val), _| {
+			.with_update(|_, (_, val), update| {
 				println!("{val}");
-				Box::new(once(Ok(val)))
+				update(val)
 			}),
 		),
 		(
@@ -62,9 +60,9 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 				eprintln!("{val}");
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (_, val), _| {
+			.with_update(|_, (_, val), update| {
 				eprintln!("{val}");
-				Box::new(once(Ok(val)))
+				update(val)
 			}),
 		),
 	]
