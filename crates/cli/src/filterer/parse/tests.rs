@@ -101,6 +101,25 @@ fn file_size() {
 }
 
 #[test]
+fn file_read() {
+	let dir = tempfile::tempdir().unwrap();
+	let file = dir.path().join("hello");
+	std::fs::write(&file, "hello world").unwrap();
+	let file = quote(&file);
+
+	passes(&format!(r#"{file} | file_read(5) == "hello""#));
+	passes(&format!(r#"{file} | file_read(100) == "hello world""#));
+	passes(&format!(r#"{file} | file_read(0) == """#));
+	passes(&format!(
+		"{} | file_read(5) == null",
+		quote(&dir.path().join("missing"))
+	));
+	fails(&format!("{file} | file_read(-1)"));
+	fails(&format!(r#"{file} | file_read("5")"#));
+	fails("1 | file_read(5)");
+}
+
+#[test]
 fn file_meta() {
 	let dir = tempfile::tempdir().unwrap();
 	let file = dir.path().join("five");

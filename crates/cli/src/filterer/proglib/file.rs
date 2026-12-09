@@ -17,7 +17,7 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 	[
 		(
 			"file_read",
-			v(0),
+			v(1),
 			Native::new({
 				move |_, (mut ctx, val)| {
 					let path = match &val {
