@@ -96,3 +96,6 @@ impl FilterProgram {
 		}
 	}
 }
+
+#[cfg(test)]
+mod tests;
