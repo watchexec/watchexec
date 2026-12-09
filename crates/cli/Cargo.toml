@@ -127,7 +127,7 @@ nix = { version = "0.32.0", features = ["net"] }
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6.1"
 uuid = { version = "1.13.1", features = ["v4"] }
-windows-sys = { version = ">= 0.59.0, < 0.62.0", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = ">= 0.59.0, < 0.102.0", features = ["Win32_Networking_WinSock"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "0.1.39"
