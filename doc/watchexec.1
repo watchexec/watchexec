@@ -212,7 +212,7 @@ By default (mode \*(Aqauto\*(Aq), Watchexec will run the command in a session on
 
 Some Unix programs prefer running in a session, while others do not work in a process group. Additionally, on Unix in \*(Aqauto\*(Aq mode, Watchexec will detect when a program needs to be the foreground process to handle terminal input, and grant that temporarily. This is the case for many pagers and interactive programs. To opt\-out, specify an explicit mode as needed.
 
-Use \*(Aqgroup\*(Aq to use a process group, \*(Aqsession\*(Aq to use a process session, and \*(Aqnone\*(Aq to run the command directly. On Windows, either of \*(Aqgroup\*(Aq or \*(Aqsession\*(Aq will use a Job Object.
+Use \*(Aqgroup\*(Aq to use a process group, \*(Aqsession\*(Aq to use a process session, and \*(Aqnone\*(Aq to run the command directly. On Windows, either of \*(Aqgroup\*(Aq or \*(Aqsession\*(Aq will use a Job Object, and the command is only considered finished once every process in the Job Object has exited.
 
 If you find you need to specify this frequently for different kinds of programs, file an issue at <https://github.com/watchexec/watchexec/issues>. As errors of this nature are hard to debug and can be highly environment\-dependent, reports from *multiple affected people* are more likely to be actioned promptly. Ask your friends/colleagues!
 .SH EVENTS
