@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "bosion"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "flate2",
  "time",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "ignore-files"
-version = "3.0.8"
+version = "3.0.9"
 dependencies = [
  "dunce",
  "futures",
@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "project-origins"
-version = "1.4.4"
+version = "1.4.5"
 dependencies = [
  "futures",
  "miette",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "watchexec"
-version = "8.4.4"
+version = "8.5.0"
 dependencies = [
  "async-priority-channel",
  "atomic-take",
@@ -3767,7 +3767,7 @@ dependencies = [
 
 [[package]]
 name = "watchexec-cli"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "argfile",
  "blake3",
@@ -3818,7 +3818,7 @@ dependencies = [
 
 [[package]]
 name = "watchexec-events"
-version = "6.1.3"
+version = "6.1.4"
 dependencies = [
  "notify-types",
  "serde",
@@ -3829,7 +3829,7 @@ dependencies = [
 
 [[package]]
 name = "watchexec-filterer-globset"
-version = "8.0.6"
+version = "8.0.7"
 dependencies = [
  "dunce",
  "ignore",
@@ -3846,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "watchexec-filterer-ignore"
-version = "7.0.6"
+version = "7.0.7"
 dependencies = [
  "ignore",
  "ignore-files",
@@ -3860,7 +3860,7 @@ dependencies = [
 
 [[package]]
 name = "watchexec-signals"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "miette",
  "nix 0.32.0",
@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "watchexec-supervisor"
-version = "6.0.0"
+version = "6.0.1"
 dependencies = [
  "boxcar",
  "futures",

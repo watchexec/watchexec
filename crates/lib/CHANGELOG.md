@@ -1,6 +1,7 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+## v8.5.0 (2026-12-09)
 - Add `Config::on_initial_paths` to collect existing paths once, before the first filesystem readiness notification, using the watcher setup traversal.
 - Fix: keep stdin in raw mode until the keyboard reader leaves `read`, so shutdown does not hang on macOS ([#1152](https://github.com/watchexec/watchexec/issues/1152))
 
