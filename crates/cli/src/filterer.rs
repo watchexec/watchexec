@@ -20,7 +20,6 @@ use crate::args::{filtering::FsEvent, Args};
 pub mod parse;
 mod proglib;
 mod progs;
-mod syncval;
 
 /// A custom filterer that combines the library's Globset filterer and a switch for --no-meta
 #[derive(Debug)]

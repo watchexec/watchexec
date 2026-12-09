@@ -20,7 +20,7 @@ async-priority-channel = "0.2.0"
 atomic-take = "1.0.0"
 futures = "0.3.29"
 miette = "7.2.0"
-notify = "8.2.0"
+notify = "9.0.0"
 thiserror = "2.0.11"
 normalize-path = "0.2.0"
 
@@ -56,7 +56,7 @@ features = ["log"]
 libc = "0.2.74"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
-version = ">= 0.59.0, < 0.62.0"
+version = ">= 0.59.0, < 0.102.0"
 features = ["Win32_System_Console", "Win32_Foundation"]
 
 [dev-dependencies]

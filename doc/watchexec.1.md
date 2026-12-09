@@ -362,7 +362,8 @@ needed.
 
 Use \'group\' to use a process group, \'session\' to use a process
 session, and \'none\' to run the command directly. On Windows, either of
-\'group\' or \'session\' will use a Job Object.
+\'group\' or \'session\' will use a Job Object, and the command is only
+considered finished once every process in the Job Object has exited.
 
 If you find you need to specify this frequently for different kinds of
 programs, file an issue at

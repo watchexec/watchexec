@@ -1,15 +1,18 @@
 use std::iter::once;
 
-use jaq_core::{Ctx, Error, Native};
-use jaq_json::Val;
-use jaq_std::{v, Filter};
+use jaq_core::{native::v, Native};
+use jaq_json::Error;
 use tracing::{debug, error, info, trace, warn};
 
-use super::macros::return_err;
+use super::{macros::return_err, Fun};
 
 macro_rules! log_action {
 	($level:expr, $val:expr) => {
-		match $level.to_ascii_lowercase().as_str() {
+		let level = match jaq_std::ValT::as_utf8_bytes(&$level).map(std::str::from_utf8) {
+			Some(Ok(level)) => level.to_ascii_lowercase(),
+			_ => return_err!(Err(Error::str("invalid log level"))),
+		};
+		match level.as_str() {
 			"trace" => trace!("jaq: {}", $val),
 			"debug" => debug!("jaq: {}", $val),
 			"info" => info!("jaq: {}", $val),
@@ -20,48 +23,46 @@ macro_rules! log_action {
 	};
 }
 
-pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
+pub fn funs() -> [Fun; 3] {
 	[
 		(
 			"log",
 			v(1),
-			Native::new(|_, (mut ctx, val): (Ctx<'_, Val>, _)| {
-				let level = ctx.pop_var().to_string();
+			Native::new(|(mut ctx, val)| {
+				let level = ctx.pop_var();
 				log_action!(level, val);
 
 				// passthrough
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (mut ctx, val), _| {
-				let level = ctx.pop_var().to_string();
+			.with_update(|(mut ctx, val), update| {
+				let level = ctx.pop_var();
 				log_action!(level, val);
-
-				// passthrough
-				Box::new(once(Ok(val)))
+				update(val)
 			}),
 		),
 		(
 			"printout",
 			v(0),
-			Native::new(|_, (_, val)| {
+			Native::new(|(_, val)| {
 				println!("{val}");
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (_, val), _| {
+			.with_update(|(_, val), update| {
 				println!("{val}");
-				Box::new(once(Ok(val)))
+				update(val)
 			}),
 		),
 		(
 			"printerr",
 			v(0),
-			Native::new(|_, (_, val)| {
+			Native::new(|(_, val)| {
 				eprintln!("{val}");
 				Box::new(once(Ok(val)))
 			})
-			.with_update(|_, (_, val), _| {
+			.with_update(|(_, val), update| {
 				eprintln!("{val}");
-				Box::new(once(Ok(val)))
+				update(val)
 			}),
 		),
 	]

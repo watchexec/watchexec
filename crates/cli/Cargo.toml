@@ -32,13 +32,11 @@ clearscreen = "5.0.0"
 dashmap = "6.1.0"
 dirs = "7.0.0"
 dunce = "1.0.4"
-foldhash = "0.1.5" # needs to be in sync with jaq's requirement
 futures = "0.3.29"
 humantime = "2.1.0"
-indexmap = "2.10.0" # needs to be in sync with jaq's requirement
-jaq-core = "2.1.0"
-jaq-json = { version = "1.1.0", features = ["serde_json"] }
-jaq-std = "2.1.0"
+jaq-core = "3.1.2"
+jaq-json = { version = "2.0.3", features = ["sync"] }
+jaq-std = "3.0.4"
 notify-rust = "4.11.7"
 serde_json = "1.0.138"
 tempfile = "3.16.0"
@@ -127,7 +125,7 @@ nix = { version = "0.32.0", features = ["net"] }
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6.1"
 uuid = { version = "1.13.1", features = ["v4"] }
-windows-sys = { version = ">= 0.59.0, < 0.62.0", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = ">= 0.59.0, < 0.102.0", features = ["Win32_Networking_WinSock"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = "0.1.39"

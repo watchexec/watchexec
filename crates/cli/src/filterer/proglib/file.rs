@@ -5,102 +5,97 @@ use std::{
 	time::{SystemTime, UNIX_EPOCH},
 };
 
-use jaq_core::{Error, Native};
-use jaq_json::Val;
-use jaq_std::{v, Filter};
+use jaq_core::{native::v, Native};
+use jaq_json::{Error, Num, Val};
 use serde_json::{json, Value};
 use tracing::{debug, error};
 
-use super::macros::return_err;
+use super::{
+	macros::{return_err, text_or_err},
+	Fun,
+};
 
-pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
+pub fn funs() -> [Fun; 3] {
 	[
 		(
 			"file_read",
-			v(0),
-			Native::new({
-				move |_, (mut ctx, val)| {
-					let path = match &val {
-						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string (path) but got {val:?}"))),
-					};
+			v(1),
+			Native::new(|(mut ctx, val)| {
+				let path = text_or_err!(val, "string (path)");
 
-					let Val::Int(bytes) = ctx.pop_var() else {
-						return_err!(Err(Error::str("expected integer")));
-					};
+				let Val::Num(Num::Int(bytes)) = ctx.pop_var() else {
+					return_err!(Err(Error::str("expected integer")));
+				};
 
-					let bytes = match u64::try_from(bytes) {
-						Ok(b) => b,
-						Err(err) => return_err!(Err(Error::str(format!(
-							"expected positive integer; {err}"
-						)))),
-					};
+				let bytes = match u64::try_from(bytes) {
+					Ok(b) => b,
+					Err(err) => {
+						return_err!(Err(Error::str(format!("expected positive integer; {err}"))))
+					}
+				};
 
-					Box::new(once(Ok(match File::open(&path) {
-						Ok(file) => {
-							let buf_reader = BufReader::new(file);
-							let mut limited = buf_reader.take(bytes);
-							let mut buffer = String::with_capacity(bytes as _);
-							match limited.read_to_string(&mut buffer) {
-								Ok(read) => {
-									debug!("jaq: read {read} bytes from {path:?}");
-									Val::Str(buffer.into())
-								}
-								Err(err) => {
-									error!("jaq: failed to read from {path:?}: {err:?}");
-									Val::Null
-								}
+				Box::new(once(Ok(match File::open(&path) {
+					Ok(file) => {
+						let buf_reader = BufReader::new(file);
+						let mut limited = buf_reader.take(bytes);
+						let mut buffer = String::with_capacity(bytes as _);
+						match limited.read_to_string(&mut buffer) {
+							Ok(read) => {
+								debug!("jaq: read {read} bytes from {path:?}");
+								Val::from(buffer)
+							}
+							Err(err) => {
+								error!("jaq: failed to read from {path:?}: {err:?}");
+								Val::Null
 							}
 						}
-						Err(err) => {
-							error!("jaq: failed to open file {path:?}: {err:?}");
-							Val::Null
-						}
-					})))
-				}
+					}
+					Err(err) => {
+						error!("jaq: failed to open file {path:?}: {err:?}");
+						Val::Null
+					}
+				})))
 			}),
 		),
 		(
 			"file_meta",
 			v(0),
-			Native::new({
-				move |_, (_, val)| {
-					let path = match &val {
-						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string (path) but got {val:?}"))),
-					};
+			Native::new(|(_, val)| {
+				let path = text_or_err!(val, "string (path)");
 
-					Box::new(once(Ok(match metadata(&path) {
-						Ok(meta) => Val::from(json_meta(meta)),
-						Err(err) => {
-							error!("jaq: failed to open {path:?}: {err:?}");
-							Val::Null
-						}
-					})))
-				}
+				Box::new(once(match metadata(&path) {
+					Ok(meta) => json_val(&json_meta(meta)),
+					Err(err) => {
+						error!("jaq: failed to open {path:?}: {err:?}");
+						Ok(Val::Null)
+					}
+				}))
 			}),
 		),
 		(
 			"file_size",
 			v(0),
-			Native::new({
-				move |_, (_, val)| {
-					let path = match &val {
-						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string (path) but got {val:?}"))),
-					};
+			Native::new(|(_, val)| {
+				let path = text_or_err!(val, "string (path)");
 
-					Box::new(once(Ok(match metadata(&path) {
-						Ok(meta) => Val::Int(meta.len() as _),
-						Err(err) => {
-							error!("jaq: failed to open {path:?}: {err:?}");
-							Val::Null
-						}
-					})))
-				}
+				Box::new(once(Ok(match metadata(&path) {
+					Ok(meta) => Val::from(meta.len() as isize),
+					Err(err) => {
+						error!("jaq: failed to open {path:?}: {err:?}");
+						Val::Null
+					}
+				})))
 			}),
 		),
 	]
+}
+
+/// Convert a JSON value to a jaq value.
+fn json_val(json: &Value) -> jaq_core::ValX<'static, Val> {
+	serde_json::to_vec(json)
+		.map_err(|err| err.to_string())
+		.and_then(|bytes| jaq_json::read::parse_single(&bytes).map_err(|err| err.to_string()))
+		.map_err(|err| Error::str(format!("failed to convert metadata: {err}")).into())
 }
 
 fn json_meta(meta: Metadata) -> Value {
