@@ -35,7 +35,7 @@ default-features = false
 features = ["macros", "process", "rt", "sync", "time"]
 
 [target.'cfg(unix)'.dependencies.nix]
-version = "0.31.1"
+version = "0.32.0"
 default-features = false
 features = ["process", "signal", "term"]
 
@@ -53,7 +53,7 @@ path = "../signals"
 boxcar = "0.2.9"
 
 [target.'cfg(unix)'.dev-dependencies.nix]
-version = "0.31.1"
+version = "0.32.0"
 features = ["signal"]
 
 [lints.clippy]

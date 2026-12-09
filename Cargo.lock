@@ -460,7 +460,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebe9918b237e4e17e25a04d539d99ef3515417a85f703e0ed8bf44353eb17b3"
 dependencies = [
- "nix",
+ "nix 0.31.4",
  "terminfo",
  "thiserror",
  "which",
@@ -1986,6 +1986,18 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
  "memoffset",
 ]
 
@@ -2315,7 +2327,7 @@ version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51c83a25a484a726b9f20ca9098d12ff32e429b5a37193a63b9308f141b25360"
 dependencies = [
- "nix",
+ "nix 0.31.4",
  "signal-hook",
  "thiserror",
 ]
@@ -2420,7 +2432,7 @@ checksum = "f95f6259ebd0640685b7cd26d635861f39208df0f89b2b61ff5cf76310fa54f6"
 dependencies = [
  "futures",
  "indexmap",
- "nix",
+ "nix 0.31.4",
  "tokio",
  "tracing",
  "windows",
@@ -3650,7 +3662,7 @@ dependencies = [
  "futures",
  "libc",
  "miette",
- "nix",
+ "nix 0.32.0",
  "normalize-path",
  "notify",
  "tempfile",
@@ -3694,7 +3706,7 @@ dependencies = [
  "libc",
  "miette",
  "mimalloc",
- "nix",
+ "nix 0.32.0",
  "notify-rust",
  "pid1",
  "project-origins",
@@ -3764,7 +3776,7 @@ name = "watchexec-signals"
 version = "5.1.1"
 dependencies = [
  "miette",
- "nix",
+ "nix 0.32.0",
  "serde",
  "thiserror",
 ]
@@ -3775,7 +3787,7 @@ version = "6.0.0"
 dependencies = [
  "boxcar",
  "futures",
- "nix",
+ "nix 0.32.0",
  "process-wrap",
  "tokio",
  "tracing",
