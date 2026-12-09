@@ -22,7 +22,9 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 				move |_, (mut ctx, val)| {
 					let path = match &val {
 						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string (path) but got {val:?}"))),
+						_ => return_err!(Err(Error::str(format!(
+							"expected string (path) but got {val}"
+						)))),
 					};
 
 					let Val::Int(bytes) = ctx.pop_var() else {
@@ -67,7 +69,9 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 				move |_, (_, val)| {
 					let path = match &val {
 						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string (path) but got {val:?}"))),
+						_ => return_err!(Err(Error::str(format!(
+							"expected string (path) but got {val}"
+						)))),
 					};
 
 					Box::new(once(Ok(match metadata(&path) {
@@ -87,7 +91,9 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 3] {
 				move |_, (_, val)| {
 					let path = match &val {
 						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string (path) but got {val:?}"))),
+						_ => return_err!(Err(Error::str(format!(
+							"expected string (path) but got {val}"
+						)))),
 					};
 
 					Box::new(once(Ok(match metadata(&path) {

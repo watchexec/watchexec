@@ -16,7 +16,7 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 2] {
 				move |_, (_, val)| {
 					let string = match &val {
 						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string but got {val:?}"))),
+						_ => return_err!(Err(Error::str(format!("expected string but got {val}")))),
 					};
 
 					Box::new(once(Ok(Val::Str(
@@ -32,7 +32,7 @@ pub fn funs() -> [Filter<Native<jaq_json::Val>>; 2] {
 				move |_, (_, val)| {
 					let path = match &val {
 						Val::Str(v) => v.to_string(),
-						_ => return_err!(Err(Error::str("expected string but got {val:?}"))),
+						_ => return_err!(Err(Error::str(format!("expected string but got {val}")))),
 					};
 
 					Box::new(once(Ok(match File::open(&path) {

@@ -218,3 +218,20 @@ fn updates_go_through_printing_and_logging() {
 	passes("(1 | printerr |= . + 1) == 2");
 	passes(r#"({"a": 1} | .a |= (log("info") | . + 1)) == {"a": 2}"#);
 }
+
+#[test]
+fn type_errors_name_the_value() {
+	for prog in [
+		"[1] | file_size",
+		"[1] | file_meta",
+		"[1] | file_read(1)",
+		"[1] | hash",
+		"[1] | file_hash",
+	] {
+		let err = run(prog).expect_err(prog);
+		assert!(
+			format!("{err:?}").contains("but got [1]"),
+			"{prog}: {err:?}"
+		);
+	}
+}
