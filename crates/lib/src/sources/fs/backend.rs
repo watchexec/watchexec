@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use notify::{RecursiveMode, Watcher as _};
+use notify::{PathOp, RecursiveMode, UpdatePathsError, WatchPathConfig, Watcher as _};
 
 use crate::error::FsWatcherError;
 
@@ -57,19 +57,56 @@ where
 		notify::Watcher::unwatch(self, path)
 	}
 
+	#[allow(
+		clippy::result_large_err,
+		reason = "the error type is notify's UpdatePathsError"
+	)]
 	fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
-		let mut paths = notify::Watcher::paths_mut(self);
-		let mut errors = Vec::new();
-		for (path, mode) in watches {
-			if let Err(error) = paths.add(path, *mode) {
-				errors.push((path.clone(), error));
-			}
-		}
-		let commit_error = paths.commit().err();
-		BatchWatchResult {
-			errors,
-			commit_error,
-		}
+		let ops = watches
+			.iter()
+			.map(|(path, mode)| PathOp::Watch(path.clone(), WatchPathConfig::new(*mode)))
+			.collect();
+		apply_batch(ops, |ops| notify::Watcher::update_paths(self, ops))
+	}
+}
+
+/// Apply a batch of path operations, carrying on past individual failures.
+///
+/// `update_paths` stops at the first failed operation and hands back the ones
+/// it did not attempt. This records the failure against the operation's path
+/// and retries with the rest, so one bad path doesn't prevent the others from
+/// being watched. A failure not tied to an operation (such as the backend
+/// failing to apply the batch as a whole) is returned as the commit error and
+/// ends the batch, as the caller then replans and rebuilds the backend.
+fn apply_batch(
+	mut ops: Vec<PathOp>,
+	mut update: impl FnMut(Vec<PathOp>) -> Result<(), UpdatePathsError>,
+) -> BatchWatchResult {
+	let mut errors = Vec::new();
+	let mut commit_error = None;
+	while !ops.is_empty() {
+		let Err(UpdatePathsError {
+			source,
+			origin,
+			remaining,
+			..
+		}) = update(ops)
+		else {
+			break;
+		};
+
+		let Some(origin) = origin else {
+			commit_error = Some(source);
+			break;
+		};
+
+		errors.push((origin.into_path(), source));
+		ops = remaining;
+	}
+
+	BatchWatchResult {
+		errors,
+		commit_error,
 	}
 }
 
@@ -217,6 +254,117 @@ mod tests {
 	fn notify_config_preserves_symlink_policy() {
 		assert!(notify_config(Watcher::Native, true).follow_symlinks());
 		assert!(!notify_config(Watcher::Native, false).follow_symlinks());
+	}
+
+	fn watch_op(path: &str) -> PathOp {
+		PathOp::watch_non_recursive(path)
+	}
+
+	#[test]
+	#[allow(
+		clippy::result_large_err,
+		reason = "the error type is notify's UpdatePathsError"
+	)]
+	fn batch_carries_on_after_failed_operations() {
+		let mut attempted = Vec::new();
+		let result = apply_batch(
+			vec![watch_op("a"), watch_op("b"), watch_op("c"), watch_op("d")],
+			|ops| {
+				let mut ops = ops.into_iter();
+				while let Some(op) = ops.next() {
+					attempted.push(op.as_path().to_owned());
+					if matches!(op.as_path().to_str(), Some("b" | "c")) {
+						return Err(UpdatePathsError::new(
+							notify::Error::path_not_found(),
+							Some(op),
+							ops.collect(),
+						));
+					}
+				}
+				Ok(())
+			},
+		);
+
+		assert_eq!(
+			attempted,
+			["a", "b", "c", "d"].map(PathBuf::from).to_vec(),
+			"every operation should be attempted once"
+		);
+		assert_eq!(
+			result
+				.errors
+				.iter()
+				.map(|(path, _)| path.clone())
+				.collect::<Vec<_>>(),
+			["b", "c"].map(PathBuf::from).to_vec()
+		);
+		assert!(result
+			.errors
+			.iter()
+			.all(|(_, error)| matches!(error.kind, notify::ErrorKind::PathNotFound)));
+		assert!(result.commit_error.is_none());
+	}
+
+	#[test]
+	#[allow(
+		clippy::result_large_err,
+		reason = "the error type is notify's UpdatePathsError"
+	)]
+	fn batch_failure_without_an_operation_is_a_commit_error() {
+		let mut calls = 0;
+		let result = apply_batch(vec![watch_op("a"), watch_op("b")], |_| {
+			calls += 1;
+			Err(UpdatePathsError::new(
+				notify::Error::generic("stream failed to start"),
+				None,
+				vec![watch_op("b")],
+			))
+		});
+
+		assert_eq!(calls, 1, "a batch-wide failure should not be retried");
+		assert!(result.errors.is_empty());
+		assert!(matches!(
+			result.commit_error.map(|error| error.kind),
+			Some(notify::ErrorKind::Generic(message)) if message == "stream failed to start"
+		));
+	}
+
+	#[test]
+	fn native_batch_watches_the_paths_around_a_missing_one(
+	) -> Result<(), Box<dyn std::error::Error>> {
+		let dir = tempfile::tempdir()?;
+		let first = dir.path().join("first");
+		let missing = dir.path().join("missing");
+		let last = dir.path().join("last");
+		std::fs::create_dir(&first)?;
+		std::fs::create_dir(&last)?;
+
+		let mut watcher =
+			notify::RecommendedWatcher::new(ignore_events, notify::Config::default())?;
+		let result = Backend::watch_batch(
+			&mut watcher,
+			&[
+				(first.clone(), RecursiveMode::NonRecursive),
+				(missing.clone(), RecursiveMode::NonRecursive),
+				(last.clone(), RecursiveMode::NonRecursive),
+			],
+		);
+
+		assert!(result.commit_error.is_none(), "{:?}", result.commit_error);
+		assert_eq!(
+			result
+				.errors
+				.iter()
+				.map(|(path, _)| path.clone())
+				.collect::<Vec<_>>(),
+			vec![missing]
+		);
+		if let Ok(registrations) = notify::Watcher::watched_paths(&watcher) {
+			let paths: Vec<_> = registrations.into_iter().map(|reg| reg.path).collect();
+			assert!(paths.contains(&first), "{paths:?}");
+			assert!(paths.contains(&last), "{paths:?}");
+		}
+		Ok(())
 	}
 
 	#[test]
