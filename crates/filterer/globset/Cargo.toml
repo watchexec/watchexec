@@ -38,8 +38,11 @@ version = "7.0.7"
 path = "../ignore"
 
 [dev-dependencies]
-tracing-subscriber = "0.3.6"
 tempfile = "3.16.0"
+
+[dev-dependencies.tracing-subscriber]
+version = "0.3.6"
+features = ["env-filter"]
 
 [dev-dependencies.tokio]
 version = "1.33.0"
