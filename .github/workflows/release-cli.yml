@@ -110,7 +110,7 @@ jobs:
             experimental: true
 
           - name: mac-x86-64
-            os: macos-14
+            os: macos-15
             target: x86_64-apple-darwin
             cross: false
             experimental: false
