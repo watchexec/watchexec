@@ -384,6 +384,10 @@ impl fmt::Display for Signal {
 				(Self::Suspend, _) => "SIGSTOP",
 				(Self::TerminalSuspend, _) => "SIGTSTP",
 				(Self::Custom(n), _) => {
+					#[cfg(unix)]
+					if let Ok(sig) = NixSignal::try_from(*n) {
+						return write!(f, "{}", sig.as_str());
+					}
 					return write!(f, "{n}");
 				}
 			}
