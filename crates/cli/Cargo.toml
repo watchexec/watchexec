@@ -1,6 +1,6 @@
 [package]
 name = "watchexec-cli"
-version = "2.9.0"
+version = "2.9.1"
 
 authors = ["Félix Saparelli <felix@passcod.name>", "Matt Green <mattgreenrocks@gmail.com>"]
 license = "Apache-2.0"
@@ -92,7 +92,7 @@ version = "5.1.2"
 path = "../signals"
 
 [dependencies.watchexec-filterer-globset]
-version = "8.0.7"
+version = "8.0.8"
 path = "../filterer/globset"
 
 [dependencies.tokio]
