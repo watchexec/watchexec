@@ -176,12 +176,13 @@ impl ProjectType {
 				| Self::C | Self::Cargo
 				| Self::Docker
 				| Self::Elixir
-				| Self::Gradle
+				| Self::Go | Self::Gradle
 				| Self::JavaScript
 				| Self::Leiningen
 				| Self::Maven
 				| Self::Perl | Self::PHP
 				| Self::Pip | Self::V
+				| Self::Zig
 		)
 	}
 }
@@ -389,6 +390,45 @@ impl DirList {
 			Some(project)
 		} else {
 			None
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::ProjectType;
+
+	#[test]
+	fn every_project_type_is_vcs_or_soft() {
+		for project in [
+			ProjectType::Bazaar,
+			ProjectType::Darcs,
+			ProjectType::Fossil,
+			ProjectType::Git,
+			ProjectType::Mercurial,
+			ProjectType::Pijul,
+			ProjectType::Subversion,
+			ProjectType::Bundler,
+			ProjectType::C,
+			ProjectType::Cargo,
+			ProjectType::Docker,
+			ProjectType::Elixir,
+			ProjectType::Go,
+			ProjectType::Gradle,
+			ProjectType::JavaScript,
+			ProjectType::Leiningen,
+			ProjectType::Maven,
+			ProjectType::Perl,
+			ProjectType::PHP,
+			ProjectType::Pip,
+			ProjectType::V,
+			ProjectType::Zig,
+		] {
+			assert_ne!(
+				project.is_vcs(),
+				project.is_soft(),
+				"{project:?} should be exactly one of VCS or software"
+			);
 		}
 	}
 }
