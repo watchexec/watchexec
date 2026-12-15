@@ -1,6 +1,6 @@
 [package]
 name = "watchexec-supervisor"
-version = "6.0.1"
+version = "6.0.2"
 
 authors = ["Félix Saparelli <felix@passcod.name>"]
 license = "Apache-2.0 OR MIT"
@@ -40,7 +40,7 @@ default-features = false
 features = ["process", "signal", "term"]
 
 [dependencies.watchexec-events]
-version = "6.1.4"
+version = "6.1.5"
 default-features = false
 path = "../events"
 
