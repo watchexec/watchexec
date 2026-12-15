@@ -93,7 +93,12 @@ pub fn summarise_events_to_env<'events>(
 			.unzip();
 		tracing::trace!(?paths, ?trunks, "event paths");
 
-		if paths.is_empty() {
+		if paths.is_empty()
+			|| !event
+				.tags
+				.iter()
+				.any(|t| matches!(t, Tag::FileEventKind(_)))
+		{
 			continue;
 		}
 
