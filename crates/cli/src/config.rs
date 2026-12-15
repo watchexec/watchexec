@@ -1818,9 +1818,7 @@ fn end_of_process(
 
 	let (msg, fg) = match status {
 		ProcessEnd::ExitError(code) => (format!("Command exited with {code}{timing}"), Color::Red),
-		ProcessEnd::ExitSignal(sig) => {
-			(format!("Command killed by {sig:?}{timing}"), Color::Magenta)
-		}
+		ProcessEnd::ExitSignal(sig) => (format!("Command killed by {sig}{timing}"), Color::Magenta),
 		ProcessEnd::ExitStop(sig) => (format!("Command stopped by {sig:?}{timing}"), Color::Blue),
 		ProcessEnd::Continued => (format!("Command continued{timing}"), Color::Cyan),
 		ProcessEnd::Exception(ex) => (
