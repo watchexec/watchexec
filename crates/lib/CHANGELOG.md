@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+## v8.5.1 (2026-12-15)
+## Next (YYYY-MM-DD)
 - Fix: ignore path events without a file event kind when reporting environment variables.
 ## v8.5.0 (2026-12-09)
 - Add `Config::on_initial_paths` to collect existing paths once, before the first filesystem readiness notification, using the watcher setup traversal.
