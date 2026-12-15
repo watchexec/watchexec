@@ -79,6 +79,21 @@ Run `make` when any file in `lib` or `src` changes:
 
     $ watchexec -w lib -w src make
 
+To run on file changes and also trigger a run periodically, watch a marker file alongside the source directory:
+
+```sh
+touch watchexec.tick
+watchexec -w src -w watchexec.tick -- date
+```
+
+From a second terminal in the same directory, update the marker on your interval:
+
+```sh
+while sleep 30; do touch watchexec.tick; done
+```
+
+Watchexec treats each marker update like any other file event, so the normal busy-update behavior still applies. Sending an OS signal to Watchexec does not start an idle command.
+
 Run `bundle install` when the `Gemfile` changes:
 
     $ watchexec -w Gemfile bundle install
