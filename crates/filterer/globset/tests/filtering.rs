@@ -88,6 +88,47 @@ async fn source_checks_ignore_files() {
 }
 
 #[tokio::test]
+async fn literal_filter_selects_one_ignored_file() {
+	let mut file = tempfile::NamedTempFile::new().unwrap();
+	file.write_all(b"*.foo\nignored/\n").unwrap();
+	let files = &[file.path().to_path_buf()];
+
+	let filterer = filt(&["thisone.foo"], &[], &[], &[], files).await;
+	filterer.file_does_pass("thisone.foo");
+	filterer.unk_does_pass("thisone.foo");
+	filterer.file_doesnt_pass("other.foo");
+	filterer.file_doesnt_pass("sub/thisone.foo");
+	filterer.dir_doesnt_pass("thisone.foo");
+	assert_source_dir(&filterer, "thisone.foo", false);
+
+	let filterer = filt(&["sub/thisone.foo", "*.foo"], &[], &[], &[], files).await;
+	filterer.file_does_pass("sub/thisone.foo");
+	filterer.file_doesnt_pass("thisone.foo");
+	filterer.file_doesnt_pass("sub/other.foo");
+
+	let filterer = filt(&["/thisone.foo"], &[], &[], &[], files).await;
+	filterer.file_does_pass("thisone.foo");
+	filterer.file_doesnt_pass("sub/thisone.foo");
+}
+
+#[tokio::test]
+async fn literal_filter_respects_exclusions_and_ignored_parents() {
+	let mut file = tempfile::NamedTempFile::new().unwrap();
+	file.write_all(b"*.foo\nignored/\n").unwrap();
+	let files = &[file.path().to_path_buf()];
+
+	let filterer = filt(&["thisone.foo"], &["*.foo"], &[], &[], files).await;
+	filterer.file_doesnt_pass("thisone.foo");
+
+	let filterer = filt(&["thisone.foo", "!thisone.foo"], &[], &[], &[], files).await;
+	filterer.file_doesnt_pass("thisone.foo");
+
+	let filterer = filt(&["ignored/thisone.foo"], &[], &[], &[], files).await;
+	filterer.file_doesnt_pass("ignored/thisone.foo");
+	assert_source_dir(&filterer, "ignored", false);
+}
+
+#[tokio::test]
 async fn source_checks_allowlist_gitignore() {
 	let project = tempfile::tempdir().unwrap();
 	let canonical_origin = dunce::canonicalize(project.path()).unwrap();

@@ -655,6 +655,12 @@ Watch lib and src directories for changes, rebuilding each time:
     by repeating the option. Events that are not from files (e.g.
     signals, keyboard events) will pass through untouched.
 
+    A literal path relative to the project origin can select a file
+    excluded by an ignore file. For example, with \'\*.foo\' in
+    .gitignore, \'-f thisone.foo\' selects just that file at the project
+    root. Wildcards do not override ignore files. Ignored directories
+    and \'\--ignore\' patterns still take precedence.
+
 **\--filter-file** *\<PATH\>*
 
 :   Files to load filters from
