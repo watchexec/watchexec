@@ -296,10 +296,11 @@ The fields are as follows:
     * \*(Aqprocess\*(Aq, for events caused by processes:
       + `pid`, the process ID.
     * \*(Aqsignal\*(Aq, for signals sent to Watchexec:
-      + `signal`, the normalised signal name (\*(Aqhangup\*(Aq, \*(Aqinterrupt\*(Aq, \*(Aqquit\*(Aq, \*(Aqterminate\*(Aq, \*(Aquser1\*(Aq, \*(Aquser2\*(Aq).
+      + `signal`, the normalised signal name (\*(AqSIGHUP\*(Aq, \*(AqSIGINT\*(Aq, \*(AqSIGQUIT\*(Aq, \*(AqSIGTERM\*(Aq, \*(AqSIGUSR1\*(Aq, \*(AqSIGUSR2\*(Aq, \*(AqSIGTSTP\*(Aq, \*(AqSIGCONT\*(Aq).
     * \*(Aqcompletion\*(Aq, for when a command ends:
-      + `disposition`, the exit disposition (\*(Aqsuccess\*(Aq, \*(Aqerror\*(Aq, \*(Aqsignal\*(Aq, \*(Aqstop\*(Aq, \*(Aqexception\*(Aq, \*(Aqcontinued\*(Aq).
-      + `code`, the exit, signal, stop, or exception code.
+      + `disposition`, the exit disposition (\*(Aqsuccess\*(Aq, \*(Aqerror\*(Aq, \*(Aqsignal\*(Aq, \*(Aqstop\*(Aq, \*(Aqexception\*(Aq, \*(Aqcontinued\*(Aq, \*(Aqunknown\*(Aq).
+      + `code`, the exit, stop, or exception code.
+      + `signal`, for the \*(Aqsignal\*(Aq disposition, the signal name (like \*(AqSIGTERM\*(Aq) or number.
   \- `metadata`, additional information about the event.
 
 The \*(Aqjson\-stdio\*(Aq mode will emit JSON events to the standard input of the command, one per

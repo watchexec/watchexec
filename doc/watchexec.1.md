@@ -460,11 +460,13 @@ Watch lib and src directories for changes, rebuilding each time:
     only the value \'eof\' is supported. \* \'process\', for events
     caused by processes: + \`pid\`, the process ID. \* \'signal\', for
     signals sent to Watchexec: + \`signal\`, the normalised signal name
-    (\'hangup\', \'interrupt\', \'quit\', \'terminate\', \'user1\',
-    \'user2\'). \* \'completion\', for when a command ends: +
-    \`disposition\`, the exit disposition (\'success\', \'error\',
-    \'signal\', \'stop\', \'exception\', \'continued\'). + \`code\`, the
-    exit, signal, stop, or exception code. - \`metadata\`, additional
+    (\'SIGHUP\', \'SIGINT\', \'SIGQUIT\', \'SIGTERM\', \'SIGUSR1\',
+    \'SIGUSR2\', \'SIGTSTP\', \'SIGCONT\'). \* \'completion\', for when
+    a command ends: + \`disposition\`, the exit disposition
+    (\'success\', \'error\', \'signal\', \'stop\', \'exception\',
+    \'continued\', \'unknown\'). + \`code\`, the exit, stop, or
+    exception code. + \`signal\`, for the \'signal\' disposition, the
+    signal name (like \'SIGTERM\') or number. - \`metadata\`, additional
     information about the event.
 
     The \'json-stdio\' mode will emit JSON events to the standard input
