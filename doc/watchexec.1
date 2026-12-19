@@ -451,7 +451,7 @@ Regexp ignore filter on paths:
 
 \*(Aqall(.tags[] | select(.kind == "path"); .absolute | test("[.]test[.]js$")) | not\*(Aq
 
-Pass filesystem creation events.
+Pass events that create a file or directory:
 
 \*(Aqany(.tags[] | select(.kind == "fs"); .simple == "create")\*(Aq
 

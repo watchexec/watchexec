@@ -296,7 +296,7 @@ pub struct FilteringArgs {
 	///
 	///   'all(.tags[] | select(.kind == "path"); .absolute | test("[.]test[.]js$")) | not'
 	///
-	/// Pass filesystem creation events.
+	/// Pass events that create a file or directory:
 	///
 	///   'any(.tags[] | select(.kind == "fs"); .simple == "create")'
 	///
