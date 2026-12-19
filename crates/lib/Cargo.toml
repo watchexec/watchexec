@@ -1,6 +1,6 @@
 [package]
 name = "watchexec"
-version = "8.4.4"
+version = "8.5.0"
 
 authors = ["Félix Saparelli <felix@passcod.name>", "Matt Green <mattgreenrocks@gmail.com>"]
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ homepage = "https://watchexec.github.io"
 repository = "https://github.com/watchexec/watchexec"
 readme = "README.md"
 
-rust-version = "1.61.0"
+rust-version = "1.91.0"
 edition = "2021"
 
 [dependencies]
@@ -20,20 +20,20 @@ async-priority-channel = "0.2.0"
 atomic-take = "1.0.0"
 futures = "0.3.29"
 miette = "7.2.0"
-notify = "8.2.0"
+notify = "9.0.0"
 thiserror = "2.0.11"
 normalize-path = "0.2.0"
 
 [dependencies.watchexec-events]
-version = "6.1.3"
+version = "6.1.4"
 path = "../events"
 
 [dependencies.watchexec-signals]
-version = "5.1.1"
+version = "5.1.2"
 path = "../signals"
 
 [dependencies.watchexec-supervisor]
-version = "6.0.0"
+version = "6.0.1"
 path = "../supervisor"
 
 [dependencies.tokio]
@@ -56,7 +56,7 @@ features = ["log"]
 libc = "0.2.74"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
-version = ">= 0.59.0, < 0.62.0"
+version = ">= 0.59.0, < 0.102.0"
 features = ["Win32_System_Console", "Win32_Foundation"]
 
 [dev-dependencies]
@@ -68,7 +68,7 @@ version = "0.3.6"
 features = ["env-filter"]
 
 [target.'cfg(unix)'.dev-dependencies.nix]
-version = "0.31.1"
+version = "0.32.0"
 features = ["signal"]
 
 [lints.clippy]

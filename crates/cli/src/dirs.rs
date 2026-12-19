@@ -153,26 +153,34 @@ pub async fn vcs_types(origin: &Path) -> Vec<ProjectType> {
 	vcs_types
 }
 
-pub async fn ignores(args: &Args, vcs_types: &[ProjectType]) -> Result<Vec<IgnoreFile>> {
+pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 	let origin = args.filtering.project_origin.clone().unwrap();
+	let explicit_ignores = args
+		.filtering
+		.ignore_files
+		.iter()
+		.map(|path| origin.join(path));
+	if args.filtering.no_discover_ignore {
+		return Ok(explicit_ignores
+			.map(|path| IgnoreFile {
+				path,
+				applies_in: Some(origin.clone()),
+				applies_to: None,
+			})
+			.collect());
+	}
+
+	let vcs_types = vcs_types(&origin).await;
 	let mut skip_git_global_excludes = false;
 
 	let mut ignores = if args.filtering.no_project_ignore {
 		Vec::new()
 	} else {
-		let ignore_files = args.filtering.ignore_files.iter().map(|path| {
-			if path.is_absolute() {
-				path.into()
-			} else {
-				origin.join(path)
-			}
-		});
-
 		let (mut ignores, errors) = ignore_files::from_origin(
 			IgnoreFilesFromOriginArgs::new_unchecked(
 				&origin,
 				args.filtering.paths.iter().map(PathBuf::from),
-				ignore_files,
+				explicit_ignores,
 			)
 			.canonicalise()
 			.await

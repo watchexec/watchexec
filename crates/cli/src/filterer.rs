@@ -20,7 +20,6 @@ use crate::args::{filtering::FsEvent, Args};
 pub mod parse;
 mod proglib;
 mod progs;
-mod syncval;
 
 /// A custom filterer that combines the library's Globset filterer and a switch for --no-meta
 #[derive(Debug)]
@@ -78,12 +77,7 @@ impl WatchexecFilterer {
 		let project_origin = args.filtering.project_origin.clone().unwrap();
 		let workdir = args.command.workdir.clone().unwrap();
 
-		let ignore_files = if args.filtering.no_discover_ignore {
-			Vec::new()
-		} else {
-			let vcs_types = crate::dirs::vcs_types(&project_origin).await;
-			crate::dirs::ignores(args, &vcs_types).await?
-		};
+		let ignore_files = crate::dirs::ignores(args).await?;
 
 		let mut ignores = Vec::new();
 
@@ -201,6 +195,7 @@ async fn read_filter_file(path: &Path) -> Result<Vec<(String, Option<PathBuf>)>>
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use clap::Parser;
 	use watchexec_events::FileType;
 
 	#[test]
@@ -212,6 +207,46 @@ mod tests {
 			extensions_to_filter(&extensions),
 			["rs", "txt", "md", "tar.gz"].map(OsString::from)
 		);
+	}
+
+	#[tokio::test]
+	async fn explicit_ignore_files_apply_without_discovery() {
+		let dir = tempfile::tempdir().unwrap();
+		let origin = dunce::canonicalize(dir.path()).unwrap();
+		std::fs::write(origin.join(".ignore"), "/discovered.txt\n").unwrap();
+		std::fs::write(origin.join("explicit.ignore"), "/explicit.txt\n").unwrap();
+
+		for mode in ["--no-discover-ignore", "--ignore-nothing"] {
+			let mut args = Args::parse_from([
+				"watchexec",
+				mode,
+				"--ignore-file",
+				"explicit.ignore",
+				"true",
+			]);
+			args.command.workdir = Some(origin.clone());
+			args.filtering.project_origin = Some(origin.clone());
+			args.filtering.normalise(&args.command).await.unwrap();
+			let filterer = WatchexecFilterer::new(&args).await.unwrap();
+			let accepts = |name| {
+				filterer
+					.check_event(
+						&Event {
+							tags: vec![Tag::Path {
+								path: origin.join(name),
+								file_type: Some(FileType::File),
+							}],
+							metadata: Default::default(),
+						},
+						Priority::Normal,
+					)
+					.unwrap()
+			};
+
+			assert!(!accepts("explicit.txt"), "{mode} ignored the explicit file");
+			assert!(accepts("discovered.txt"), "{mode} loaded a discovered file");
+			assert_eq!(accepts("cache.pyc"), mode == "--ignore-nothing", "{mode}");
+		}
 	}
 
 	#[tokio::test]

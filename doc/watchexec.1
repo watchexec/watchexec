@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH watchexec 1  "watchexec 2.8.0" 
+.TH watchexec 1  "watchexec 2.9.1" 
 .SH NAME
 watchexec \- Execute commands when watched files change
 .SH SYNOPSIS
@@ -212,7 +212,7 @@ By default (mode \*(Aqauto\*(Aq), Watchexec will run the command in a session on
 
 Some Unix programs prefer running in a session, while others do not work in a process group. Additionally, on Unix in \*(Aqauto\*(Aq mode, Watchexec will detect when a program needs to be the foreground process to handle terminal input, and grant that temporarily. This is the case for many pagers and interactive programs. To opt\-out, specify an explicit mode as needed.
 
-Use \*(Aqgroup\*(Aq to use a process group, \*(Aqsession\*(Aq to use a process session, and \*(Aqnone\*(Aq to run the command directly. On Windows, either of \*(Aqgroup\*(Aq or \*(Aqsession\*(Aq will use a Job Object.
+Use \*(Aqgroup\*(Aq to use a process group, \*(Aqsession\*(Aq to use a process session, and \*(Aqnone\*(Aq to run the command directly. On Windows, either of \*(Aqgroup\*(Aq or \*(Aqsession\*(Aq will use a Job Object, and the command is only considered finished once every process in the Job Object has exited.
 
 If you find you need to specify this frequently for different kinds of programs, file an issue at <https://github.com/watchexec/watchexec/issues>. As errors of this nature are hard to debug and can be highly environment\-dependent, reports from *multiple affected people* are more likely to be actioned promptly. Ask your friends/colleagues!
 .SH EVENTS
@@ -478,6 +478,8 @@ This may apply filtering at the kernel level when possible, which can be more ef
 Filename patterns to filter out
 
 Provide a glob\-like filter pattern, and events for files matching the pattern will be excluded. Multiple patterns can be given by repeating the option. Events that are not from files (e.g. signals, keyboard events) will pass through untouched.
+
+To ignore a directory at the project root and all its contents, use a pattern like \*(Aq/target/\*(Aq. A pattern like \*(Aq/target/**\*(Aq only matches its contents, so an event for the directory itself can still pass through.
 .TP
 \fB\-\-ignore\-file\fR \fI<PATH>\fR
 Files to load ignores from
@@ -520,7 +522,7 @@ Supported global ignore files
   \- Watchexec: the first found of $XDG_CONFIG_HOME/watchexec/ignore, %APPDATA%/watchexec/ignore, %USERPROFILE%/.watchexec/ignore, $HOME/.watchexec/ignore.
 
 Like for project files, Git and Bazaar global files will only be used for the corresponding
-VCS as used in the project.
+VCS as used in the project, and all of these files are read as Git ignore patterns.
 .TP
 \fB\-\-no\-meta\fR
 Don\*(Aqt emit fs events for metadata changes
@@ -547,6 +549,12 @@ Supported project ignore files:
 VCS ignore files (Git, Mercurial, Bazaar, Darcs, Fossil) are only used if the corresponding
 VCS is discovered to be in use for the project/origin. For example, a .bzrignore in a Git
 repository will be discarded.
+
+All of these files are read as Git ignore patterns, whichever tool they belong to. Other
+syntaxes are not supported, so Mercurial and Darcs regular expressions, Mercurial \*(Aqsyntax:\*(Aq
+lines, and Fossil\*(Aqs comma\-separated globs will not match as they would in those tools. To
+work around this, use \*(Aq\-\-no\-vcs\-ignore\*(Aq and write the patterns in Git ignore syntax to a
+file passed with \*(Aq\-\-ignore\-file\*(Aq.
 .TP
 \fB\-\-no\-vcs\-ignore\fR
 Don\*(Aqt load gitignores
@@ -663,6 +671,6 @@ Use @argfile as first argument to load arguments from the file \*(Aqargfile\*(Aq
 
 Didn\*(Aqt expect this much output? Use the short \*(Aq\-h\*(Aq flag to get short help.
 .SH VERSION
-v2.8.0
+v2.9.1
 .SH AUTHORS
 Félix Saparelli <felix@passcod.name>, Matt Green <mattgreenrocks@gmail.com>

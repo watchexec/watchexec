@@ -149,7 +149,8 @@ pub struct CommandArgs {
 	/// for many pagers and interactive programs. To opt-out, specify an explicit mode as needed.
 	///
 	/// Use 'group' to use a process group, 'session' to use a process session, and 'none' to run
-	/// the command directly. On Windows, either of 'group' or 'session' will use a Job Object.
+	/// the command directly. On Windows, either of 'group' or 'session' will use a Job Object, and
+	/// the command is only considered finished once every process in the Job Object has exited.
 	///
 	/// If you find you need to specify this frequently for different kinds of programs, file an
 	/// issue at <https://github.com/watchexec/watchexec/issues>. As errors of this nature are hard to

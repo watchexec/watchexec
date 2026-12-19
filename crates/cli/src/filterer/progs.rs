@@ -1,9 +1,9 @@
-use std::marker::PhantomData;
+use std::{marker::PhantomData, thread};
 
-use miette::miette;
+use miette::{miette, IntoDiagnostic};
 use tokio::{
 	sync::{mpsc, oneshot},
-	task::{block_in_place, spawn_blocking},
+	task::block_in_place,
 };
 use tracing::{error, trace, warn};
 use watchexec::error::RuntimeError;
@@ -63,53 +63,50 @@ impl FilterProgs {
 	pub fn new(args: &Args) -> miette::Result<Self> {
 		let progs = args.filtering.filter_programs_parsed.clone();
 		let (requester, mut receiver) = Requester::<Event, bool>::new(BUFFER);
-		let task = spawn_blocking(move || {
-			'chan: while let Some((event, sender)) = receiver.blocking_recv() {
-				for (n, prog) in progs.iter().enumerate() {
-					trace!(?n, "trying filter program");
-					match prog.run(&event) {
-						Ok(false) => {
-							trace!(
-								?n,
-								verdict = false,
-								"filter program finished; fail so stopping there"
-							);
-							sender
-								.send(false)
-								.unwrap_or_else(|_| warn!("failed to send filter result"));
-							continue 'chan;
-						}
-						Ok(true) => {
-							trace!(
-								?n,
-								verdict = true,
-								"filter program finished; pass so trying next"
-							);
-							continue;
-						}
-						Err(err) => {
-							error!(?n, error=%err, "filter program failed, so trying next");
-							continue;
+
+		// A plain thread rather than tokio's blocking pool: the requester lives as long as the
+		// filterer, which can outlive the main loop, and dropping the runtime waits for every
+		// blocking task to end. On the blocking pool this worker would hold up process exit.
+		thread::Builder::new()
+			.name("watchexec-filter-progs".into())
+			.spawn(move || {
+				'chan: while let Some((event, sender)) = receiver.blocking_recv() {
+					for (n, prog) in progs.iter().enumerate() {
+						trace!(?n, "trying filter program");
+						match prog.run(&event) {
+							Ok(false) => {
+								trace!(
+									?n,
+									verdict = false,
+									"filter program finished; fail so stopping there"
+								);
+								sender
+									.send(false)
+									.unwrap_or_else(|_| warn!("failed to send filter result"));
+								continue 'chan;
+							}
+							Ok(true) => {
+								trace!(
+									?n,
+									verdict = true,
+									"filter program finished; pass so trying next"
+								);
+								continue;
+							}
+							Err(err) => {
+								error!(?n, error=%err, "filter program failed, so trying next");
+								continue;
+							}
 						}
 					}
+
+					trace!("all filters failed, sending pass as default");
+					sender
+						.send(true)
+						.unwrap_or_else(|_| warn!("failed to send filter result"));
 				}
-
-				trace!("all filters failed, sending pass as default");
-				sender
-					.send(true)
-					.unwrap_or_else(|_| warn!("failed to send filter result"));
-			}
-
-			Ok(()) as miette::Result<()>
-		});
-
-		tokio::spawn(async {
-			match task.await {
-				Ok(Ok(())) => {}
-				Ok(Err(err)) => error!("filter progs task failed: {}", err),
-				Err(err) => error!("filter progs task panicked: {}", err),
-			}
-		});
+			})
+			.into_diagnostic()?;
 
 		Ok(Self { channel: requester })
 	}

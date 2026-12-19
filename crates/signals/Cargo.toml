@@ -1,6 +1,6 @@
 [package]
 name = "watchexec-signals"
-version = "5.1.1"
+version = "5.1.2"
 
 authors = ["Félix Saparelli <felix@passcod.name>"]
 license = "Apache-2.0 OR MIT"
@@ -11,7 +11,7 @@ documentation = "https://docs.rs/watchexec-signals"
 repository = "https://github.com/watchexec/watchexec"
 readme = "README.md"
 
-rust-version = "1.61.0"
+rust-version = "1.77.0"
 edition = "2021"
 
 [package.metadata.docs.rs]
@@ -35,7 +35,7 @@ optional = true
 features = ["derive"]
 
 [target.'cfg(unix)'.dependencies.nix]
-version = "0.31.1"
+version = "0.32.0"
 features = ["signal"]
 
 [features]

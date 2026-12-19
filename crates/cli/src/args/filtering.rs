@@ -114,6 +114,12 @@ pub struct FilteringArgs {
 	/// VCS ignore files (Git, Mercurial, Bazaar, Darcs, Fossil) are only used if the corresponding
 	/// VCS is discovered to be in use for the project/origin. For example, a .bzrignore in a Git
 	/// repository will be discarded.
+	///
+	/// All of these files are read as Git ignore patterns, whichever tool they belong to. Other
+	/// syntaxes are not supported, so Mercurial and Darcs regular expressions, Mercurial 'syntax:'
+	/// lines, and Fossil's comma-separated globs will not match as they would in those tools. To
+	/// work around this, use '--no-vcs-ignore' and write the patterns in Git ignore syntax to a
+	/// file passed with '--ignore-file'.
 	#[arg(
 		long,
 		help_heading = OPTSET_FILTERING,
@@ -136,7 +142,7 @@ pub struct FilteringArgs {
 	///   - Watchexec: the first found of $XDG_CONFIG_HOME/watchexec/ignore, %APPDATA%/watchexec/ignore, %USERPROFILE%/.watchexec/ignore, $HOME/.watchexec/ignore.
 	///
 	/// Like for project files, Git and Bazaar global files will only be used for the corresponding
-	/// VCS as used in the project.
+	/// VCS as used in the project, and all of these files are read as Git ignore patterns.
 	#[arg(
 		long,
 		help_heading = OPTSET_FILTERING,
@@ -330,6 +336,10 @@ pub struct FilteringArgs {
 	/// Provide a glob-like filter pattern, and events for files matching the pattern will be
 	/// excluded. Multiple patterns can be given by repeating the option. Events that are not from
 	/// files (e.g. signals, keyboard events) will pass through untouched.
+	///
+	/// To ignore a directory at the project root and all its contents, use a pattern like
+	/// '/target/'. A pattern like '/target/**' only matches its contents, so an event for the
+	/// directory itself can still pass through.
 	#[arg(
 		long = "ignore",
 		short = 'i',

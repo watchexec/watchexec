@@ -57,6 +57,9 @@ pub struct SpawnOptions {
 	/// This will use either of Unix [process groups] or Windows [Job Objects] via the
 	/// [`process-wrap`](process_wrap) crate.
 	///
+	/// On Windows, the command is only considered finished once every process in its Job Object
+	/// has exited, not just the program that was spawned.
+	///
 	/// [process groups]: https://en.wikipedia.org/wiki/Process_group
 	/// [Job Objects]: https://en.wikipedia.org/wiki/Object_Manager_(Windows)
 	pub grouped: bool,
