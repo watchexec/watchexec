@@ -157,7 +157,7 @@ Checksums and signatures are available.
 
 Only the latest Rust stable is supported, but older versions may work.
 
-    $ cargo install watchexec-cli
+    $ cargo install --locked watchexec-cli
 
 ## Shell completions
 
