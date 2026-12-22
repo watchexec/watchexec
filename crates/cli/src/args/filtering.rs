@@ -5,10 +5,10 @@ use std::{
 };
 
 use clap::{Parser, ValueEnum, ValueHint};
-use miette::{IntoDiagnostic, Result};
+use miette::{IntoDiagnostic, Result, WrapErr};
 use tokio::{
 	fs::File,
-	io::{AsyncBufReadExt, BufReader},
+	io::{AsyncBufReadExt, AsyncRead, BufReader},
 };
 use tracing::{debug, info};
 use watchexec::{paths::PATH_SEPARATOR, WatchedPath};
@@ -410,6 +410,17 @@ pub struct FilteringArgs {
 	pub no_follow_symlinks: bool,
 }
 
+async fn read_watch_paths(
+	input: impl AsyncRead + Unpin,
+	paths: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+	let mut lines = BufReader::new(input).lines();
+	while let Some(line) = lines.next_line().await? {
+		paths.push(line.into());
+	}
+	Ok(())
+}
+
 impl FilteringArgs {
 	pub(crate) async fn normalise(&mut self, command: &CommandArgs) -> Result<()> {
 		if self.ignore_nothing {
@@ -431,18 +442,19 @@ impl FilteringArgs {
 
 		if let Some(watch_file) = self.watch_file.as_ref() {
 			if watch_file == Path::new("-") {
-				let file = tokio::io::stdin();
-				let mut lines = BufReader::new(file).lines();
-				while let Ok(Some(line)) = lines.next_line().await {
-					self.recursive_paths.push(line.into());
-				}
+				read_watch_paths(tokio::io::stdin(), &mut self.recursive_paths)
+					.await
+					.into_diagnostic()
+					.wrap_err("failed to read --watch-file from stdin")?;
 			} else {
 				let file = File::open(watch_file).await.into_diagnostic()?;
-				let mut lines = BufReader::new(file).lines();
-				while let Ok(Some(line)) = lines.next_line().await {
-					self.recursive_paths.push(line.into());
-				}
-			};
+				read_watch_paths(file, &mut self.recursive_paths)
+					.await
+					.into_diagnostic()
+					.wrap_err_with(|| {
+						format!("failed to read --watch-file {}", watch_file.display())
+					})?;
+			}
 		}
 
 		let project_origin = if let Some(p) = take(&mut self.project_origin) {
