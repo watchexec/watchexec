@@ -155,13 +155,20 @@ pub async fn vcs_types(origin: &Path) -> Vec<ProjectType> {
 
 pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 	let origin = args.filtering.project_origin.clone().unwrap();
-	let explicit_ignores = args
+	let workdir = args
+		.command
+		.workdir
+		.as_deref()
+		.expect("workdir is resolved by CommandArgs::normalise");
+	let explicit_ignores: Vec<_> = args
 		.filtering
 		.ignore_files
 		.iter()
-		.map(|path| origin.join(path));
+		.map(|path| workdir.join(path))
+		.collect();
 	if args.filtering.no_discover_ignore {
 		return Ok(explicit_ignores
+			.into_iter()
 			.map(|path| IgnoreFile {
 				path,
 				applies_in: Some(origin.clone()),
@@ -180,7 +187,7 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 			IgnoreFilesFromOriginArgs::new_unchecked(
 				&origin,
 				args.filtering.paths.iter().map(PathBuf::from),
-				explicit_ignores,
+				&explicit_ignores,
 			)
 			.canonicalise()
 			.await
@@ -260,10 +267,10 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 		"combined and applied overall vcs filter over ignores"
 	);
 
-	ignores.extend(args.filtering.ignore_files.iter().map(|ig| IgnoreFile {
+	ignores.extend(explicit_ignores.into_iter().map(|path| IgnoreFile {
 		applies_to: None,
 		applies_in: None,
-		path: ig.clone(),
+		path,
 	}));
 	debug!(
 		?ignores,
@@ -321,6 +328,25 @@ mod tests {
 		);
 		args.command.workdir = Some(workdir.to_owned());
 		args
+	}
+
+	#[tokio::test]
+	async fn explicit_ignore_files_resolve_against_the_workdir() {
+		let tmp = tempfile::tempdir().unwrap();
+		let origin = canonicalize(tmp.path()).await.unwrap();
+		let workdir = origin.join("sub");
+		std::fs::create_dir(&workdir).unwrap();
+		let file = workdir.join("my.ignore");
+		std::fs::write(&file, "ignored.txt").unwrap();
+
+		for flags in [&[][..], &["--no-discover-ignore"], &["--no-project-ignore"]] {
+			let mut args = args_in(&workdir, flags);
+			args.filtering.project_origin = Some(origin.clone());
+			args.filtering.ignore_files = vec!["my.ignore".into()];
+			let files = ignores(&args).await.unwrap();
+			assert!(files.iter().any(|ig| ig.path == file), "{flags:?}");
+			assert!(files.iter().all(|ig| ig.path != Path::new("my.ignore")));
+		}
 	}
 
 	async fn origin_in(workdir: &Path, extra: &[&str]) -> PathBuf {
