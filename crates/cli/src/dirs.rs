@@ -155,11 +155,15 @@ pub async fn vcs_types(origin: &Path) -> Vec<ProjectType> {
 
 pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 	let origin = args.filtering.project_origin.clone().unwrap();
-	let explicit_ignores = args
-		.filtering
-		.ignore_files
-		.iter()
-		.map(|path| origin.join(path));
+	// Relative paths are looked up in the project origin first, then where watchexec was started.
+	let explicit_ignores = args.filtering.ignore_files.iter().map(|path| {
+		let in_origin = origin.join(path);
+		if in_origin.exists() {
+			in_origin
+		} else {
+			path.clone()
+		}
+	});
 	if args.filtering.no_discover_ignore {
 		return Ok(explicit_ignores
 			.map(|path| IgnoreFile {
@@ -263,7 +267,11 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 	ignores.extend(args.filtering.ignore_files.iter().map(|ig| IgnoreFile {
 		applies_to: None,
 		applies_in: None,
-		path: ig.clone(),
+		path: if ig.exists() {
+			ig.clone()
+		} else {
+			origin.join(ig)
+		},
 	}));
 	debug!(
 		?ignores,
@@ -321,6 +329,39 @@ mod tests {
 		);
 		args.command.workdir = Some(workdir.to_owned());
 		args
+	}
+
+	#[tokio::test]
+	async fn explicit_ignore_files_are_found_in_the_origin_or_the_launch_directory() {
+		// Tests run in the crate directory, so this file is in the launch directory.
+		let file = Path::new("Cargo.toml");
+		let tmp = tempfile::tempdir().unwrap();
+		let origin = dunce::canonicalize(tmp.path()).unwrap();
+		let paths = |flags: &'static [&'static str]| {
+			let mut args = args_in(&origin, flags);
+			args.filtering.project_origin = Some(origin.clone());
+			args.filtering.ignore_files = vec![file.into()];
+			async move {
+				let files = ignores(&args).await.unwrap();
+				files.into_iter().map(|ig| ig.path).collect::<Vec<_>>()
+			}
+		};
+
+		for flags in [&[][..], &["--no-discover-ignore"], &["--no-project-ignore"]] {
+			let found = paths(flags).await;
+			assert!(
+				found.iter().any(|path| path.ends_with(file)),
+				"{flags:?}: {found:?}"
+			);
+			assert!(
+				found.iter().all(|path| path.exists()),
+				"{flags:?}: {found:?}"
+			);
+		}
+
+		// A file in the origin still wins when only one of them is read.
+		std::fs::write(origin.join(file), "").unwrap();
+		assert_eq!(paths(&["--no-discover-ignore"]).await, [origin.join(file)]);
 	}
 
 	async fn origin_in(workdir: &Path, extra: &[&str]) -> PathBuf {
