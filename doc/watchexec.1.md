@@ -1077,7 +1077,7 @@ help.
 
 # VERSION
 
-v2.9.1
+v2.9.2
 
 # AUTHORS
 

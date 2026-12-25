@@ -1,6 +1,7 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+## v6.1.5 (2026-12-25)
 - Fix Unix process-status conversion for stopped and continued processes.
 ## v6.1.4 (2026-12-09)
 ## v6.1.3 (2026-10-02)
