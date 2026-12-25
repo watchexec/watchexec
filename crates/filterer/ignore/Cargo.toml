@@ -1,6 +1,6 @@
 [package]
 name = "watchexec-filterer-ignore"
-version = "7.0.7"
+version = "7.0.8"
 
 authors = ["Félix Saparelli <felix@passcod.name>"]
 license = "Apache-2.0"
@@ -24,11 +24,11 @@ version = "3.0.9"
 path = "../../ignore-files"
 
 [dependencies.watchexec]
-version = "8.5.0"
+version = "8.5.1"
 path = "../../lib"
 
 [dependencies.watchexec-events]
-version = "6.1.4"
+version = "6.1.5"
 path = "../../events"
 
 [dev-dependencies.project-origins]

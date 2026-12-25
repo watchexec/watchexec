@@ -1,6 +1,6 @@
 [package]
 name = "watchexec-filterer-globset"
-version = "8.0.8"
+version = "8.0.9"
 
 authors = ["Matt Green <mattgreenrocks@gmail.com>", "Félix Saparelli <felix@passcod.name>"]
 license = "Apache-2.0"
@@ -26,15 +26,15 @@ version = "3.0.9"
 path = "../../ignore-files"
 
 [dependencies.watchexec]
-version = "8.5.0"
+version = "8.5.1"
 path = "../../lib"
 
 [dependencies.watchexec-events]
-version = "6.1.4"
+version = "6.1.5"
 path = "../../events"
 
 [dependencies.watchexec-filterer-ignore]
-version = "7.0.7"
+version = "7.0.8"
 path = "../ignore"
 
 [dev-dependencies]
