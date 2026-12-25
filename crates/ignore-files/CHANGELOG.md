@@ -1,6 +1,9 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+
+- Fix: apply ignore files in the order given to `IgnoreFilter::new()`, not in the order their reads finish.
+
 ## v3.0.9 (2026-12-09)
 ## v3.0.8 (2026-10-02)
 ## v3.0.7 (2026-08-24)

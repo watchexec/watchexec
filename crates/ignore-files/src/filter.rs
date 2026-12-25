@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures::stream::{FuturesOrdered, StreamExt};
 use ignore::{
 	gitignore::{Gitignore, GitignoreBuilder, Glob},
 	Match,
@@ -66,6 +66,9 @@ impl IgnoreFilter {
 
 	/// Read ignore files from disk and load them for filtering.
 	///
+	/// Files are read concurrently and applied in the order given, so later files take precedence
+	/// over earlier ones within the same scope.
+	///
 	/// Use [`empty()`](IgnoreFilter::empty()) if you want an empty filterer,
 	/// or to construct one outside an async environment.
 	pub async fn new(origin: impl AsRef<Path> + Send, files: &[IgnoreFile]) -> Result<Self, Error> {
@@ -90,7 +93,7 @@ impl IgnoreFilter {
 					})?;
 				Ok((file.clone(), content))
 			})
-			.collect::<FuturesUnordered<_>>()
+			.collect::<FuturesOrdered<_>>()
 			.collect::<Vec<_>>()
 			.await
 			.into_iter()
