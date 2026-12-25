@@ -213,3 +213,43 @@ async fn allowlist_with_global_glob() {
 	));
 	assert!(filter.check_dir(&scoped.join("not-allowed")));
 }
+
+#[tokio::test]
+async fn files_are_applied_in_given_order() {
+	struct TempDir(std::path::PathBuf);
+	impl Drop for TempDir {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+
+	let nanos = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.unwrap()
+		.as_nanos();
+	let dir = TempDir(
+		std::env::temp_dir().join(format!("ignore-files-order-{}-{nanos}", std::process::id())),
+	);
+	std::fs::create_dir_all(&dir.0).unwrap();
+	let root = std::fs::canonicalize(&dir.0).unwrap();
+
+	let first = root.join("exclude");
+	let second = root.join(".gitignore");
+	// A 2 MiB first file (repeated 20x) makes its read finish last unless input order is preserved.
+	std::fs::write(&first, format!("#{}\n*.log\n", "a".repeat(2 * 1024 * 1024))).unwrap();
+	std::fs::write(&second, "!keep.log\n").unwrap();
+
+	let root_str = root.to_str().unwrap();
+	let keep = root.join("keep.log");
+	let other = root.join("other.log");
+	let files = [
+		file(first.to_str().unwrap()),
+		file(second.to_str().unwrap()),
+	];
+
+	for _ in 0..20 {
+		let filter = filt(root_str, &files).await;
+		filter.file_does_pass(keep.to_str().unwrap());
+		filter.file_doesnt_pass(other.to_str().unwrap());
+	}
+}
