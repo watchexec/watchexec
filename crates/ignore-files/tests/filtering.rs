@@ -214,30 +214,38 @@ async fn allowlist_with_global_glob() {
 	assert!(filter.check_dir(&scoped.join("not-allowed")));
 }
 
-#[tokio::test]
-async fn files_are_applied_in_given_order() {
-	struct TempDir(std::path::PathBuf);
-	impl Drop for TempDir {
-		fn drop(&mut self) {
-			let _ = std::fs::remove_dir_all(&self.0);
-		}
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+	fn new(name: &str) -> Self {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.unwrap()
+			.as_nanos();
+		let dir = std::env::temp_dir().join(format!(
+			"ignore-files-{name}-{}-{nanos}",
+			std::process::id()
+		));
+		std::fs::create_dir_all(&dir).unwrap();
+		Self(std::fs::canonicalize(dir).unwrap())
 	}
+}
 
-	let nanos = std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.unwrap()
-		.as_nanos();
-	let dir = TempDir(
-		std::env::temp_dir().join(format!("ignore-files-order-{}-{nanos}", std::process::id())),
-	);
-	std::fs::create_dir_all(&dir.0).unwrap();
-	let root = std::fs::canonicalize(&dir.0).unwrap();
+impl Drop for TempDir {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.0);
+	}
+}
 
-	let first = root.join("exclude");
-	let second = root.join(".gitignore");
-	// A 2 MiB first file (repeated 20x) makes its read finish last unless input order is preserved.
-	std::fs::write(&first, format!("#{}\n*.log\n", "a".repeat(2 * 1024 * 1024))).unwrap();
-	std::fs::write(&second, "!keep.log\n").unwrap();
+#[tokio::test]
+async fn earlier_files_override_later_ones() {
+	let dir = TempDir::new("order");
+	let root = &dir.0;
+	let first = root.join("first");
+	let second = root.join("second");
+
+	// A 2 MiB comment makes one read finish last, so completion order would show up here.
+	let padding = format!("#{}\n", "a".repeat(2 * 1024 * 1024));
 
 	let root_str = root.to_str().unwrap();
 	let keep = root.join("keep.log");
@@ -247,9 +255,32 @@ async fn files_are_applied_in_given_order() {
 		file(second.to_str().unwrap()),
 	];
 
-	for _ in 0..20 {
-		let filter = filt(root_str, &files).await;
-		filter.file_does_pass(keep.to_str().unwrap());
-		filter.file_doesnt_pass(other.to_str().unwrap());
+	for (first_padding, second_padding) in [(padding.as_str(), ""), ("", padding.as_str())] {
+		std::fs::write(&first, format!("{first_padding}!keep.log\n")).unwrap();
+		std::fs::write(&second, format!("{second_padding}*.log\n")).unwrap();
+
+		for _ in 0..10 {
+			let filter = filt(root_str, &files).await;
+			filter.file_does_pass(keep.to_str().unwrap());
+			filter.file_doesnt_pass(other.to_str().unwrap());
+		}
 	}
+}
+
+#[tokio::test]
+async fn discovery_order_decides_precedence() {
+	let dir = TempDir::new("discovery");
+	let root = &dir.0;
+	std::fs::create_dir_all(root.join(".git/info")).unwrap();
+	std::fs::write(root.join(".git/info/exclude"), "*.log\n").unwrap();
+	std::fs::write(root.join(".ignore"), "*.tmp\n").unwrap();
+	std::fs::write(root.join(".gitignore"), "!keep.log\n!keep.tmp\n").unwrap();
+
+	let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+	assert!(errors.is_empty(), "{errors:?}");
+
+	// Both come before .gitignore in discovery order, so its negations don't override them.
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_doesnt_pass(root.join("keep.log").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("keep.tmp").to_str().unwrap());
 }
