@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures::stream::{FuturesOrdered, StreamExt};
 use ignore::{
 	gitignore::{Gitignore, GitignoreBuilder, Glob},
 	Match,
@@ -66,6 +66,11 @@ impl IgnoreFilter {
 
 	/// Read ignore files from disk and load them for filtering.
 	///
+	/// Files are read concurrently. Within the same scope, earlier files in the list take precedence
+	/// over later ones, while lines within a file keep their usual order. Rules added afterwards with
+	/// [`add_file()`](IgnoreFilter::add_file()) or [`add_globs()`](IgnoreFilter::add_globs())
+	/// take precedence over these.
+	///
 	/// Use [`empty()`](IgnoreFilter::empty()) if you want an empty filterer,
 	/// or to construct one outside an async environment.
 	pub async fn new(origin: impl AsRef<Path> + Send, files: &[IgnoreFile]) -> Result<Self, Error> {
@@ -90,7 +95,7 @@ impl IgnoreFilter {
 					})?;
 				Ok((file.clone(), content))
 			})
-			.collect::<FuturesUnordered<_>>()
+			.collect::<FuturesOrdered<_>>()
 			.collect::<Vec<_>>()
 			.await
 			.into_iter()
@@ -124,7 +129,8 @@ impl IgnoreFilter {
 		let mut total_num_ignores = 0;
 		let mut total_num_whitelists = 0;
 
-		for (file, content) in files_contents.into_iter().flatten() {
+		// added in reverse, as the last matching rule wins
+		for (file, content) in files_contents.into_iter().flatten().rev() {
 			let _span = trace_span!("loading ignore file", ?file).entered();
 
 			let applies_in = get_applies_in_path(&origin, &file);
