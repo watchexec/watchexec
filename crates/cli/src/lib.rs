@@ -15,6 +15,7 @@ use tokio::{io::AsyncWriteExt, process::Command, sync::watch, task::JoinHandle};
 use tracing::{debug, info};
 use watchexec::{error::CriticalError, Watchexec};
 use watchexec_events::{Event, Priority};
+use watchexec_signals::Signal;
 
 use crate::{
 	args::{Args, ShellCompletion},
@@ -70,7 +71,27 @@ async fn run_watchexec(args: Args, state: state::State) -> Result<()> {
 		false
 	};
 	if !runtime_ended {
-		main.await.into_diagnostic()??;
+		let result = if let Some(limit) = args.events.limit_time {
+			if let Ok(result) = tokio::time::timeout(limit.0, &mut main).await {
+				result
+			} else {
+				// Wake an idle watcher without starting another command or
+				// treating the time limit as a user-mapped signal.
+				let signal = args.command.stop_signal.unwrap_or(Signal::Terminate);
+				let grace = args.command.stop_timeout.0;
+				wx.config.on_action(move |mut action| {
+					action.quit_gracefully(signal, grace);
+					action
+				});
+				if let Err(err) = wx.send_event(Event::default(), Priority::Urgent).await {
+					debug!(?err, "runtime already stopped at the time limit");
+				}
+				main.await
+			}
+		} else {
+			main.await
+		};
+		result.into_diagnostic()??;
 	}
 
 	if matches!(

@@ -7,7 +7,7 @@ watchexec - Execute commands when watched files change
 **watchexec** \[**\--bell**\] \[**-c**\|**\--clear**\]
 \[**\--completions**\] \[**\--color**\] \[**-d**\|**\--debounce**\]
 \[**\--delay-run**\] \[**-e**\|**\--exts**\] \[**-E**\|**\--env**\]
-\[**\--emit-events-to**\] \[**\--exit-on-error**\]
+\[**\--emit-events-to**\] \[**\--exit-on-error**\] \[**\--limit-time**\]
 \[**-f**\|**\--filter**\] \[**\--socket**\] \[**\--filter-file**\]
 \[**-j**\|**\--filter-prog**\] \[**\--fs-events**\]
 \[**-i**\|**\--ignore**\] \[**\--initial-events**\]
@@ -514,6 +514,15 @@ Watch lib and src directories for changes, rebuilding each time:
     This is useful when running Watchexec in a process manager or
     container, where you want the container to restart when the command
     fails rather than hang waiting for file changes.
+
+**\--limit-time** *\<DURATION\>*
+
+:   Stop watching after a fixed duration
+
+    For example, \'\--limit-time 1h\' watches for one hour, including idle
+    time. Unlike \'\--timeout\', this timer does not restart with each
+    command. A running command is stopped using \'\--stop-signal\' and
+    \'\--stop-timeout\'.
 
 **\--initial-events** *\<KIND\>*
 

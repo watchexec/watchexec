@@ -161,6 +161,20 @@ pub struct EventsArgs {
 	)]
 	pub exit_on_error: bool,
 
+	/// Stop watching after a fixed duration
+	///
+	/// For example, '--limit-time 1h' watches for one hour, including idle time.
+	/// Unlike '--timeout', this timer does not restart with each command.
+	/// A running command is stopped using '--stop-signal' and '--stop-timeout'.
+	#[arg(
+		long,
+		help_heading = OPTSET_EVENTS,
+		value_name = "DURATION",
+		conflicts_with = "once",
+		display_order = 52,
+	)]
+	pub limit_time: Option<TimeSpan>,
+
 	/// Wait until first change before running command
 	///
 	/// By default, Watchexec will run the command once immediately. With this option, it will
