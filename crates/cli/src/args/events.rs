@@ -12,6 +12,18 @@ use watchexec_signals::Signal;
 
 use super::{command::CommandArgs, filtering::FilteringArgs, TimeSpan, OPTSET_EVENTS};
 
+type PollInterval = TimeSpan<1_000_000>;
+
+fn parse_poll_interval(value: &str) -> Result<PollInterval, String> {
+	let interval = value
+		.parse::<PollInterval>()
+		.map_err(|err| err.to_string())?;
+	if interval.0.is_zero() {
+		return Err("the polling interval must be greater than zero".into());
+	}
+	Ok(interval)
+}
+
 #[derive(Debug, Clone, Parser)]
 pub struct EventsArgs {
 	/// What to do when receiving events while the command is running
@@ -200,7 +212,7 @@ pub struct EventsArgs {
 	/// edge cases.
 	///
 	/// Optionally takes a unit-less value in milliseconds, or a time span value such as "2s 500ms",
-	/// to use as the polling interval. If not specified, the default is 30 seconds.
+	/// to use as the polling interval. The interval must be greater than zero and defaults to 30 seconds.
 	/// Providing a unit-less value is deprecated and will warn; it will be an error in the future.
 	///
 	/// Aliased as '--force-poll'.
@@ -210,10 +222,11 @@ pub struct EventsArgs {
 		alias = "force-poll",
 		num_args = 0..=1,
 		default_missing_value = "30s",
+		value_parser = parse_poll_interval,
 		value_name = "INTERVAL",
 		display_order = 160,
 	)]
-	pub poll: Option<TimeSpan<1_000_000>>,
+	pub poll: Option<PollInterval>,
 
 	/// Configure event emission
 	///
@@ -472,6 +485,37 @@ fn invalid_signal_mapping(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn poll_interval_must_be_positive() {
+		for value in ["0", "0s", "0ms", "0s 0ms"] {
+			let err = super::super::Args::try_parse_from(["watchexec", "--poll", value, "true"])
+				.expect_err("a zero interval should not start a busy loop");
+			assert_eq!(err.kind(), ErrorKind::ValueValidation);
+			assert!(err.to_string().contains("--poll"));
+		}
+	}
+
+	#[test]
+	fn poll_interval_preserves_defaults_and_units() {
+		use std::time::Duration;
+
+		for (options, expected) in [
+			(vec![], None),
+			(vec!["--poll"], Some(Duration::from_secs(30))),
+			(vec!["--poll", "500"], Some(Duration::from_millis(500))),
+			(vec!["--force-poll", "1ns"], Some(Duration::from_nanos(1))),
+		] {
+			let args = super::super::Args::try_parse_from(
+				["watchexec"]
+					.into_iter()
+					.chain(options)
+					.chain(["--", "true"]),
+			)
+			.unwrap();
+			assert_eq!(args.events.poll.map(|span| span.0), expected);
+		}
+	}
 
 	fn parse_map_signal(value: &str) -> Result<Vec<SignalMapping>, String> {
 		super::super::Args::command()
