@@ -18,7 +18,7 @@ use std::{
 };
 
 use clearscreen::ClearScreen;
-use miette::{IntoDiagnostic, Report, Result};
+use miette::{IntoDiagnostic, Result};
 use notify_rust::Notification;
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 use tokio::{process::Command as TokioCommand, time::sleep};
@@ -81,6 +81,22 @@ struct RuntimeErrorSampler {
 	samples: HashMap<String, RuntimeErrorSample>,
 	interval: Duration,
 	capacity: usize,
+}
+
+/// An error and its causes, on one line.
+fn describe_error(error: &dyn std::error::Error) -> String {
+	let mut message = error.to_string();
+	let mut cause = error.source();
+	while let Some(error) = cause {
+		let text = error.to_string();
+		// Some errors include their cause in their own text.
+		if !message.contains(&text) {
+			message.push_str(": ");
+			message.push_str(&text);
+		}
+		cause = error.source();
+	}
+	message
 }
 
 impl RuntimeErrorSampler {
@@ -160,11 +176,12 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 			return;
 		}
 
+		let message = describe_error(&err.error);
 		let should_emit = {
 			let mut sampler = runtime_error_sampler
 				.lock()
 				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			sampler.should_emit(err.error.to_string(), Instant::now())
+			sampler.should_emit(message.clone(), Instant::now())
 		};
 		if !should_emit {
 			return;
@@ -174,7 +191,7 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 			eprintln!("[[{:?}]]", err.error);
 		}
 
-		eprintln!("[[Error (not fatal)]]\n{}", Report::new(err.error));
+		eprintln!("[[Error (not fatal)]]\n{message}");
 	});
 
 	config.pathset(args.filtering.paths.clone());
@@ -1120,14 +1137,40 @@ mod on_busy_signal_tests {
 
 #[cfg(test)]
 mod runtime_error_sampler_tests {
-	use std::time::{Duration, Instant};
+	use std::{
+		io,
+		time::{Duration, Instant},
+	};
 
-	use super::RuntimeErrorSampler;
+	use watchexec::{
+		error::{FsWatcherError, RuntimeError},
+		sources::fs::Watcher,
+	};
+
+	use super::{describe_error, RuntimeErrorSampler};
 
 	const WINDOW: Duration = Duration::from_secs(1);
 
 	fn should_emit(sampler: &mut RuntimeErrorSampler, message: &str, now: Instant) -> bool {
 		sampler.should_emit(message.to_string(), now)
+	}
+
+	#[test]
+	fn descriptions_say_what_was_refused_and_why() {
+		let error = |path: &str| {
+			describe_error(&RuntimeError::FsWatcher {
+				kind: Watcher::Native,
+				err: FsWatcherError::PathScan {
+					path: path.into(),
+					err: io::Error::new(io::ErrorKind::PermissionDenied, "not allowed"),
+				},
+			})
+		};
+		assert_eq!(
+			error("/a"),
+			r#"Native fs watcher error: while scanning "/a": not allowed"#
+		);
+		assert_ne!(error("/a"), error("/b"), "each path is reported");
 	}
 
 	#[test]
