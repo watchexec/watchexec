@@ -1,0 +1,36 @@
+name: Strip PR promos
+
+# Blacksmith adds a footer promoting its coding agent to PR descriptions, even with that disabled.
+
+on:
+  # This runs with write access on PRs from forks, so it must never check out or run code from the PR.
+  # Edits made with the workflow's own token don't trigger it again.
+  pull_request_target:
+    types:
+      - opened
+      - edited
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+
+jobs:
+  strip:
+    name: Strip Blacksmith footer
+    if: contains(github.event.pull_request.body, '<!-- codesmith:footer -->')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Edit description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Use the current description, as it may have been edited since.
+          gh api "$PR" --jq '.body // ""' > before.md
+          perl -0pe 's/\s*<!-- codesmith:footer -->.*?<!-- \/codesmith:footer -->\s*/\n\n/sg; s/\s+\z/\n/' before.md > after.md
+          if grep -qF '<!-- codesmith:footer -->' before.md && ! cmp -s before.md after.md; then
+            jq -Rs '{body: .}' after.md | gh api -X PATCH "$PR" --input - --silent
+          fi
