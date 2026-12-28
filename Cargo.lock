@@ -3805,6 +3805,7 @@ dependencies = [
  "miette",
  "mimalloc",
  "nix 0.32.0",
+ "notify",
  "notify-rust",
  "pid1",
  "project-origins",

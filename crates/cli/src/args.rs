@@ -271,6 +271,9 @@ pub async fn get_args() -> Result<(Args, Guards)> {
 	args.output.normalise()?;
 	args.command.normalise().await?;
 	args.filtering.normalise(&args.command).await?;
+	args.filtering
+		.check_devices(args.events.poll.is_some())
+		.await?;
 	args.events
 		.normalise(&args.command, &args.filtering, args.only_emit_events)?;
 

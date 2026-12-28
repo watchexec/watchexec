@@ -37,6 +37,7 @@ humantime = "2.1.0"
 jaq-core = "3.1.2"
 jaq-json = { version = "2.0.3", features = ["sync"] }
 jaq-std = "3.0.4"
+notify = "9.0.0"
 notify-rust = "4.11.7"
 serde_json = "1.0.138"
 tempfile = "3.16.0"

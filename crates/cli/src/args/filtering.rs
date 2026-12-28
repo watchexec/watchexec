@@ -489,7 +489,6 @@ impl FilteringArgs {
 					.await
 					.into_diagnostic()?
 			};
-			refuse_device(&path).await?;
 			paths.insert(if recursive {
 				WatchedPath::recursive(path)
 			} else {
@@ -525,38 +524,95 @@ impl FilteringArgs {
 		debug_assert!(self.project_origin.is_some());
 		Ok(())
 	}
+
+	/// Warns about watching devices, or refuses if the system doesn't report anything about them.
+	///
+	/// Only what programs write to a device's file is reported, not what the device itself does.
+	#[cfg(unix)]
+	pub(crate) async fn check_devices(&self, polling: bool) -> Result<()> {
+		use std::os::unix::fs::FileTypeExt;
+
+		let mut devices = Vec::new();
+		for watched in &self.paths {
+			let path: &Path = watched.as_ref();
+			// Anything wrong with the path is reported when it's watched.
+			let Ok(metadata) = tokio::fs::metadata(path).await else {
+				continue;
+			};
+			let kind = metadata.file_type();
+			// Next to other paths, this doesn't mean "watch nothing", but it's still harmless.
+			if (kind.is_char_device() || kind.is_block_device()) && path != Path::new("/dev/null") {
+				devices.push(path);
+			}
+		}
+		let Some(device) = devices.first() else {
+			return Ok(());
+		};
+
+		if !polling
+			&& !tokio::task::spawn_blocking(device_writes_are_reported)
+				.await
+				.into_diagnostic()?
+		{
+			return Err(miette::miette!(
+				help = "to react to a device appearing or going away, watch the directory it's in, with --watch-non-recursive and --filter",
+				"cannot watch {device:?}: it is a device, and this system doesn't report changes to those"
+			));
+		}
+		for device in devices {
+			eprintln!(
+				"[[Warning: {} is a device. Programs writing to it may be noticed, but not its input or other activity]]",
+				device.display()
+			);
+		}
+		Ok(())
+	}
+
+	#[cfg(not(unix))]
+	#[allow(clippy::unused_async)]
+	pub(crate) async fn check_devices(&self, _polling: bool) -> Result<()> {
+		Ok(())
+	}
 }
 
-/// Refuses to watch a device by name.
+/// Whether the system reports what programs write to a device that is watched by name.
 ///
-/// What a device does isn't reported as file events, only what programs do to its file, which isn't
-/// useful, and can reveal what other people are doing. Some systems no longer report even that.
+/// This tries it on `/dev/null`, as that ignores what is written to it. It says nothing about a
+/// particular device, but systems have restricted this for all devices at once.
 #[cfg(unix)]
-async fn refuse_device(path: &Path) -> Result<()> {
-	use std::os::unix::fs::FileTypeExt;
-
-	// This means "watch nothing", see `--watch`.
-	if path == Path::new("/dev/null") {
-		return Ok(());
-	}
-	// Anything wrong with the path is reported when it's watched.
-	let Ok(metadata) = tokio::fs::metadata(path).await else {
-		return Ok(());
+fn device_writes_are_reported() -> bool {
+	use std::{
+		io::Write,
+		sync::mpsc,
+		time::{Duration, Instant},
 	};
-	let kind = metadata.file_type();
-	if kind.is_char_device() || kind.is_block_device() {
-		return Err(miette::miette!(
-			help = "to react to a device appearing or going away, watch the directory it's in, with --watch-non-recursive and --filter",
-			"cannot watch {path:?}, as it is a device"
-		));
-	}
-	Ok(())
-}
 
-#[cfg(not(unix))]
-#[allow(clippy::unused_async)]
-async fn refuse_device(_path: &Path) -> Result<()> {
-	Ok(())
+	use notify::{EventKind, RecursiveMode, Watcher};
+
+	let null = Path::new("/dev/null");
+	let (sender, receiver) = mpsc::channel();
+	let Ok(mut watcher) = notify::recommended_watcher(sender) else {
+		// It will fail again, and be reported, when the watcher starts.
+		return true;
+	};
+	let written = watcher.watch(null, RecursiveMode::NonRecursive).is_ok()
+		&& std::fs::OpenOptions::new()
+			.write(true)
+			.open(null)
+			.and_then(|mut null| null.write_all(b"\n"))
+			.is_ok();
+	if !written {
+		return false;
+	}
+
+	let deadline = Instant::now() + Duration::from_secs(1);
+	while let Ok(event) = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+	{
+		if event.is_ok_and(|event| matches!(event.kind, EventKind::Any | EventKind::Modify(_))) {
+			return true;
+		}
+	}
+	false
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -574,13 +630,13 @@ mod tests {
 	use super::*;
 	use crate::args::Args;
 
-	#[cfg(unix)]
+	#[cfg(target_os = "linux")]
 	#[tokio::test]
-	async fn devices_are_refused_except_the_one_for_watching_nothing() {
-		assert!(refuse_device(Path::new("/dev/zero")).await.is_err());
-		assert!(refuse_device(Path::new("/dev/null")).await.is_ok());
-		assert!(refuse_device(Path::new("/dev")).await.is_ok());
-		assert!(refuse_device(Path::new("/does-not-exist")).await.is_ok());
+	async fn devices_can_be_watched_where_they_are_reported() {
+		assert!(device_writes_are_reported());
+		let mut args = Args::parse_from(["watchexec", "true"]);
+		args.filtering.paths = vec![WatchedPath::non_recursive("/dev/zero")];
+		assert!(args.filtering.check_devices(false).await.is_ok());
 	}
 
 	/// The origin is an ancestor of the workdir here, so the two resolutions differ.
