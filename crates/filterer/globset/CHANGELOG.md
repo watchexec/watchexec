@@ -2,6 +2,7 @@
 
 ## Next (YYYY-MM-DD)
 - Filters which name a folder now also match everything inside it ([#188](https://github.com/watchexec/watchexec/issues/188))
+- Add `GlobsetFilterer::legacy_match()`, to warn when a filter like `*/file` matches `file` in the project origin, which will stop working ([#258](https://github.com/watchexec/watchexec/issues/258))
 
 ## v8.0.9 (2026-12-28)
 ## v8.0.8 (2026-12-10)
