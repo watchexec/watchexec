@@ -2,7 +2,6 @@
 
 ## Next (YYYY-MM-DD)
 ## v6.0.2 (2026-12-28)
-## Next (YYYY-MM-DD)
 - Fix: on macOS, commands were sometimes killed before they started, when spawned as Watchexec was starting up ([#1030](https://github.com/watchexec/watchexec/issues/1030))
 
 ## v6.0.1 (2026-12-09)
