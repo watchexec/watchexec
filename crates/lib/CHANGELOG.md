@@ -7,6 +7,7 @@
 - Add `Config::fs_access_events` to turn off the events for files being opened and closed, which are most of the events for a file that is written.
 - Add `Config::fs_every_event` to limit the memory that large bursts of changes take, when it only matters that something changed.
 - Fix: report files created in a new directory before it's watched, and files changed while the initial watches are being added, on platforms where each directory is watched separately.
+- Fix: skip a path which we aren't allowed to watch without recreating the watcher, and try it again when its permissions change.
 ## v8.5.1 (2026-12-28)
 - Fix: ignore path events without a file event kind when reporting environment variables.
 - Fix: keep the `FSEvents` watcher when the pathset changes, preserving pending events on roots which stay watched ([#1185](https://github.com/watchexec/watchexec/issues/1185))

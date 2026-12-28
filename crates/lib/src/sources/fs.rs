@@ -153,6 +153,7 @@ enum Topology {
 	Remove(PathBuf),
 	Rename { from: PathBuf, to: PathBuf },
 	Ambiguous(PathBuf),
+	Metadata(PathBuf),
 	Rescan,
 }
 
@@ -612,6 +613,7 @@ impl WorkerState {
 			Topology::Remove(path) => recursor.topology_remove(path),
 			Topology::Rename { from, to } => recursor.topology_rename(from, to),
 			Topology::Ambiguous(path) => recursor.topology_ambiguous(path),
+			Topology::Metadata(path) => recursor.topology_metadata(&path),
 			Topology::Rescan => recursor.rescan(),
 		}
 	}
@@ -1016,6 +1018,9 @@ fn topology_messages(event: &notify::Event) -> Vec<Topology> {
 		}
 		EventKind::Modify(ModifyKind::Name(_)) | EventKind::Any | EventKind::Other => {
 			changes.extend(event.paths.iter().cloned().map(Topology::Ambiguous));
+		}
+		EventKind::Modify(ModifyKind::Metadata(_)) => {
+			changes.extend(event.paths.iter().cloned().map(Topology::Metadata));
 		}
 		_ => {}
 	}
