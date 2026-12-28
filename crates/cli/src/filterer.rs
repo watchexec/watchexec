@@ -321,6 +321,137 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn later_ignore_file_flag_overrides_earlier() {
+		let dir = tempfile::tempdir().unwrap();
+		let origin = dunce::canonicalize(dir.path()).unwrap();
+		std::fs::write(origin.join("first.ignore"), "*.log\n").unwrap();
+		std::fs::write(origin.join("second.ignore"), "!keep.log\n").unwrap();
+
+		for extra in [
+			vec![],
+			vec!["--no-discover-ignore"],
+			vec!["--no-project-ignore"],
+		] {
+			let mut argv = vec!["watchexec"];
+			argv.extend(extra.iter().copied());
+			argv.extend([
+				"--ignore-file",
+				"first.ignore",
+				"--ignore-file",
+				"second.ignore",
+				"true",
+			]);
+			let mut args = Args::parse_from(argv);
+			args.command.workdir = Some(origin.clone());
+			args.filtering.project_origin = Some(origin.clone());
+			args.filtering.normalise(&args.command).await.unwrap();
+			let filterer = WatchexecFilterer::new(&args).await.unwrap();
+			let accepts = |name| {
+				filterer
+					.check_event(
+						&Event {
+							tags: vec![Tag::Path {
+								path: origin.join(name),
+								file_type: Some(FileType::File),
+							}],
+							metadata: Default::default(),
+						},
+						Priority::Normal,
+					)
+					.unwrap()
+			};
+
+			assert!(
+				accepts("keep.log"),
+				"later --ignore-file should override earlier ({extra:?})"
+			);
+			assert!(
+				!accepts("other.log"),
+				"earlier --ignore-file should still apply ({extra:?})"
+			);
+		}
+	}
+
+	#[tokio::test]
+	async fn project_git_excludes_file_loses_to_app_ignore() {
+		const NAME: &str = "filterer::tests::project_git_excludes_file_loses_to_app_ignore";
+		const ORIGIN: &str = "WATCHEXEC_TEST_ORIGIN";
+
+		// Discovery reads the process environment, which other tests share, so this test runs itself
+		// again in a child process that has its own.
+		let Some(origin) = std::env::var_os(ORIGIN).map(PathBuf::from) else {
+			let dir = tempfile::tempdir().unwrap();
+			let origin = dunce::canonicalize(dir.path()).unwrap();
+			let git_dir = origin.join(".git");
+			let project_excludes = origin.join("project.excludes");
+			let xdg = origin.join("xdg");
+			let app_ignore = xdg.join("watchexec/ignore");
+			let empty_git_config = origin.join("empty.gitconfig");
+
+			std::fs::create_dir_all(&git_dir).unwrap();
+			std::fs::create_dir_all(app_ignore.parent().unwrap()).unwrap();
+			std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+			std::fs::write(&project_excludes, "*.log\n").unwrap();
+			std::fs::write(
+				git_dir.join("config"),
+				format!(
+					"[core]\n\texcludesFile = {}\n",
+					project_excludes.to_string_lossy().replace('\\', "/")
+				),
+			)
+			.unwrap();
+			std::fs::write(&app_ignore, "!keep.log\n").unwrap();
+			std::fs::write(&empty_git_config, "").unwrap();
+
+			let output = std::process::Command::new(std::env::current_exe().unwrap())
+				.args(["--exact", NAME])
+				.env(ORIGIN, &origin)
+				.env("XDG_CONFIG_HOME", &xdg)
+				.env("GIT_CONFIG_GLOBAL", &empty_git_config)
+				.env("GIT_CONFIG_NOSYSTEM", "1")
+				.output()
+				.unwrap();
+			let stdout = String::from_utf8_lossy(&output.stdout);
+			assert!(
+				output.status.success() && stdout.contains("1 passed"),
+				"{stdout}\n{}",
+				String::from_utf8_lossy(&output.stderr)
+			);
+			return;
+		};
+
+		let mut args = Args::parse_from(["watchexec", "true"]);
+		args.command.workdir = Some(origin.clone());
+		args.filtering.project_origin = Some(origin.clone());
+		args.filtering.normalise(&args.command).await.unwrap();
+		let filterer = WatchexecFilterer::new(&args).await.unwrap();
+
+		let accepts = |name| {
+			filterer
+				.check_event(
+					&Event {
+						tags: vec![Tag::Path {
+							path: origin.join(name),
+							file_type: Some(FileType::File),
+						}],
+						metadata: Default::default(),
+					},
+					Priority::Normal,
+				)
+				.unwrap()
+		};
+
+		assert!(
+			accepts("keep.log"),
+			"watchexec app ignore should override project core.excludesFile"
+		);
+		assert!(
+			!accepts("other.log"),
+			"project core.excludesFile should still apply"
+		);
+	}
+
+	#[tokio::test]
 	async fn an_extension_after_a_comma_and_a_space_still_matches() {
 		let origin = dunce::canonicalize(".").unwrap();
 		// `-e "rs, txt"` is split on the comma only

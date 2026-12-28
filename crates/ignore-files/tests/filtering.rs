@@ -213,3 +213,162 @@ async fn allowlist_with_global_glob() {
 	));
 	assert!(filter.check_dir(&scoped.join("not-allowed")));
 }
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+	fn new(name: &str) -> Self {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.unwrap()
+			.as_nanos();
+		let dir = std::env::temp_dir().join(format!(
+			"ignore-files-{name}-{}-{nanos}",
+			std::process::id()
+		));
+		std::fs::create_dir_all(&dir).unwrap();
+		Self(std::fs::canonicalize(dir).unwrap())
+	}
+}
+
+impl Drop for TempDir {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.0);
+	}
+}
+
+#[tokio::test]
+async fn earlier_files_override_later_ones() {
+	let dir = TempDir::new("order");
+	let root = &dir.0;
+	let first = root.join("first");
+	let second = root.join("second");
+
+	// A 2 MiB comment makes one read finish last, so completion order would show up here.
+	let padding = format!("#{}\n", "a".repeat(2 * 1024 * 1024));
+
+	let root_str = root.to_str().unwrap();
+	let keep = root.join("keep.log");
+	let other = root.join("other.log");
+	let files = [
+		file(first.to_str().unwrap()),
+		file(second.to_str().unwrap()),
+	];
+
+	for (first_padding, second_padding) in [(padding.as_str(), ""), ("", padding.as_str())] {
+		std::fs::write(&first, format!("{first_padding}!keep.log\n")).unwrap();
+		std::fs::write(&second, format!("{second_padding}*.log\n")).unwrap();
+
+		for _ in 0..10 {
+			let filter = filt(root_str, &files).await;
+			filter.file_does_pass(keep.to_str().unwrap());
+			filter.file_doesnt_pass(other.to_str().unwrap());
+		}
+	}
+}
+
+#[tokio::test]
+async fn discovery_order_decides_precedence() {
+	let dir = TempDir::new("discovery");
+	let root = &dir.0;
+	std::fs::create_dir_all(root.join(".git/info")).unwrap();
+	std::fs::write(root.join(".git/info/exclude"), "*.log\n*.tmp\n").unwrap();
+	std::fs::write(root.join(".gitignore"), "!keep.log\n*.tmp\n").unwrap();
+	std::fs::write(root.join(".ignore"), "!keep.tmp\n").unwrap();
+
+	let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+	assert!(errors.is_empty(), "{errors:?}");
+
+	// .ignore > .gitignore > .git/info/exclude at the same directory scope.
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_does_pass(root.join("keep.log").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("other.log").to_str().unwrap());
+	filter.file_does_pass(root.join("keep.tmp").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("other.tmp").to_str().unwrap());
+}
+
+#[tokio::test]
+async fn explicit_ignore_files_follow_ripgrep_order() {
+	let dir = TempDir::new("explicit-order");
+	let root = &dir.0;
+	let first = root.join("first.ignore");
+	let second = root.join("second.ignore");
+	std::fs::write(&first, "*.log\n").unwrap();
+	std::fs::write(&second, "!keep.log\n").unwrap();
+
+	let args = ignore_files::IgnoreFilesFromOriginArgs::new(
+		root,
+		vec![],
+		vec![first.clone(), second.clone()],
+	)
+	.unwrap();
+	let (files, errors) = ignore_files::from_origin(args).await;
+	assert!(errors.is_empty(), "{errors:?}");
+	assert_eq!(files[0].path, second);
+	assert_eq!(files[1].path, first);
+
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_does_pass(root.join("keep.log").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("other.log").to_str().unwrap());
+
+	// Reversing the order reverses precedence: the last flag (first) wins.
+	let args =
+		ignore_files::IgnoreFilesFromOriginArgs::new(root, vec![], vec![second, first]).unwrap();
+	let (files, errors) = ignore_files::from_origin(args).await;
+	assert!(errors.is_empty(), "{errors:?}");
+
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_doesnt_pass(root.join("keep.log").to_str().unwrap());
+}
+
+#[tokio::test]
+async fn from_environment_prefers_app_ignore_over_git() {
+	const NAME: &str = "from_environment_prefers_app_ignore_over_git";
+	const ROOT: &str = "IGNORE_FILES_TEST_ROOT";
+
+	// Discovery reads the process environment, which other tests share, so this test runs itself
+	// again in a child process that has its own.
+	let Some(root) = std::env::var_os(ROOT).map(std::path::PathBuf::from) else {
+		let dir = TempDir::new("env-order");
+		let xdg = dir.0.join("xdg");
+		let empty_git_config = dir.0.join("empty.gitconfig");
+		std::fs::create_dir_all(xdg.join("git")).unwrap();
+		std::fs::create_dir_all(xdg.join("watchexec")).unwrap();
+		std::fs::write(xdg.join("git/ignore"), "*.log\n").unwrap();
+		std::fs::write(xdg.join("watchexec/ignore"), "!keep.log\n").unwrap();
+		std::fs::write(&empty_git_config, "").unwrap();
+
+		let output = std::process::Command::new(std::env::current_exe().unwrap())
+			.args(["--exact", NAME])
+			.env(ROOT, &dir.0)
+			.env("XDG_CONFIG_HOME", &xdg)
+			.env("GIT_CONFIG_GLOBAL", &empty_git_config)
+			.env("GIT_CONFIG_NOSYSTEM", "1")
+			.output()
+			.unwrap();
+		let stdout = String::from_utf8_lossy(&output.stdout);
+		assert!(
+			output.status.success() && stdout.contains("1 passed"),
+			"{stdout}\n{}",
+			String::from_utf8_lossy(&output.stderr)
+		);
+		return;
+	};
+
+	let git_ignore = root.join("xdg/git/ignore");
+	let app_ignore = root.join("xdg/watchexec/ignore");
+
+	let (files, errors) = ignore_files::from_environment(Some("watchexec")).await;
+
+	assert!(errors.is_empty(), "{errors:?}");
+	let app_pos = files.iter().position(|f| f.path == app_ignore);
+	let git_pos = files.iter().position(|f| f.path == git_ignore);
+	assert!(
+		app_pos.is_some() && git_pos.is_some() && app_pos < git_pos,
+		"expected app ignore before git ignore, got: {files:?}"
+	);
+
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_does_pass(root.join("keep.log").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("other.log").to_str().unwrap());
+}
