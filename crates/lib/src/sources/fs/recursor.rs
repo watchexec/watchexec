@@ -105,6 +105,27 @@ struct CoverageWatch {
 	mode: RecursiveMode,
 }
 
+impl CoverageWatch {
+	/// Whether to keep this registration, once installed, when `desired` is wanted.
+	///
+	/// A registration inside a wider one is kept, as it still accepts the events which predate the
+	/// wider one, and adds nothing to the stream. This is only possible if both report the same
+	/// paths: the backend uses the innermost registration to name the path of an event.
+	fn is_retained_by(&self, desired: &Self) -> bool {
+		if self.canonical == desired.canonical {
+			return true;
+		}
+		desired.mode == RecursiveMode::Recursive
+			&& matches!(
+				(
+					self.canonical.strip_prefix(&desired.canonical),
+					self.path.strip_prefix(&desired.path),
+				),
+				(Ok(canonical), Ok(path)) if canonical == path
+			)
+	}
+}
+
 #[derive(Debug)]
 struct ReplayWatch {
 	watch_path: PathBuf,
@@ -329,7 +350,8 @@ impl Recursor {
 	}
 
 	pub(super) fn needs_retry(&self) -> bool {
-		self.coverage_pending
+		// Coverage which is still queued hasn't failed, and doesn't need a new watcher.
+		(self.coverage_pending && !self.coverage_work_pending)
 			|| !self.retry_roots.is_empty()
 			|| !self.retry_candidates.is_empty()
 			|| !self.replay_desired.is_empty()
@@ -1038,7 +1060,17 @@ impl Recursor {
 			})
 			.cloned()
 			.collect();
-		if requests.is_empty() {
+		let obsolete = self.obsolete_coverage();
+		if obsolete
+			.iter()
+			.any(|path| matches!(self.scanner.canonicalize(path), Ok(now) if &now != path))
+		{
+			// The backend resolves paths again before removing them, so this would remove whichever
+			// registration the path leads to now.
+			result.rebuild_backend = true;
+			return;
+		}
+		if requests.is_empty() && obsolete.is_empty() {
 			self.coverage_pending = false;
 			return;
 		}
@@ -1050,10 +1082,22 @@ impl Recursor {
 		let BatchWatchResult {
 			errors,
 			commit_error,
-		} = self.backend.watch_batch(&watches);
+		} = self.backend.update_batch(&obsolete, &watches);
 		let mut failed = HashSet::new();
 		let mut refresh_desired = false;
 		for (path, error) in errors {
+			if obsolete.contains(&path) {
+				if !matches!(error.kind, notify::ErrorKind::WatchNotFound) {
+					result.errors.extend(notify_multi_path_errors(
+						self.kind,
+						WatchedPath::recursive(path),
+						error,
+						true,
+					));
+					result.rebuild_backend = true;
+				}
+				continue;
+			}
 			failed.insert(path.clone());
 			if path_not_found(&error) {
 				result.errors.extend(notify_multi_path_errors(
@@ -1093,7 +1137,10 @@ impl Recursor {
 		if let Some(error) = commit_error {
 			let path = requests
 				.first()
-				.map_or_else(|| self.cwd.clone(), |watch| watch.path.clone());
+				.map(|watch| &watch.path)
+				.or_else(|| obsolete.first())
+				.unwrap_or(&self.cwd)
+				.clone();
 			result.errors.extend(notify_multi_path_errors(
 				self.kind,
 				WatchedPath::recursive(path),
@@ -1105,6 +1152,9 @@ impl Recursor {
 			result.rebuild_backend = true;
 			return;
 		}
+
+		self.coverage_installed
+			.retain(|installed| !obsolete.contains(&installed.canonical));
 
 		let mut installed = Vec::new();
 		for request in requests {
@@ -1139,10 +1189,33 @@ impl Recursor {
 			self.coverage_pending = true;
 			return;
 		}
+		// Adding a registration replaces the previous one for the same canonical path.
+		self.coverage_installed.retain(|previous| {
+			!installed
+				.iter()
+				.any(|new| new.canonical == previous.canonical)
+		});
 		self.coverage_installed.extend(installed);
 		self.coverage_pending = failed
 			.iter()
 			.any(|path| !self.skipped_additions.contains(path));
+	}
+
+	/// The canonical paths of the installed coverage that the current roots don't need.
+	///
+	/// The backend identifies registrations by canonical path, which still names the right one
+	/// after a symlink on the configured path has changed.
+	fn obsolete_coverage(&self) -> Vec<PathBuf> {
+		self.coverage_installed
+			.iter()
+			.filter(|installed| {
+				!self
+					.coverage_desired
+					.iter()
+					.any(|desired| installed.is_retained_by(desired))
+			})
+			.map(|installed| installed.canonical.clone())
+			.collect()
 	}
 
 	fn build_coverage(&mut self, result: &mut StepResult) -> Vec<CoverageWatch> {
@@ -1230,13 +1303,21 @@ impl Recursor {
 				.components()
 				.count()
 				.cmp(&right.canonical.components().count())
+				.then_with(|| {
+					let non_recursive =
+						|watch: &CoverageWatch| watch.mode != RecursiveMode::Recursive;
+					non_recursive(left).cmp(&non_recursive(right))
+				})
 				.then_with(|| left.path.cmp(&right.path))
 		});
+		// The backend holds one registration per canonical path, so request only the widest: a
+		// narrower one could replace it.
 		let mut minimized: Vec<CoverageWatch> = Vec::new();
 		for request in coverage {
 			if minimized.iter().any(|existing| {
-				existing.mode == RecursiveMode::Recursive
-					&& request.canonical.starts_with(&existing.canonical)
+				request.canonical == existing.canonical
+					|| (existing.mode == RecursiveMode::Recursive
+						&& request.canonical.starts_with(&existing.canonical))
 			}) {
 				continue;
 			}
@@ -2659,12 +2740,21 @@ mod tests {
 			}
 		}
 
-		fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
+		fn update_batch(
+			&mut self,
+			unwatches: &[PathBuf],
+			watches: &[(PathBuf, RecursiveMode)],
+		) -> BatchWatchResult {
+			let mut errors = Vec::new();
+			for path in unwatches {
+				if let Err(error) = self.unwatch(path) {
+					errors.push((path.clone(), error));
+				}
+			}
 			let mut state = self.0.lock().unwrap();
 			state
 				.operations
 				.push(Operation::WatchBatch(watches.to_vec()));
-			let mut errors = Vec::new();
 			for (path, _) in watches {
 				if let Err(error) = fake_watch(&mut state, path) {
 					errors.push((path.clone(), error));
@@ -3573,6 +3663,258 @@ mod tests {
 			.physical
 			.values()
 			.all(|physical| !physical.registered));
+	}
+
+	/// The coverage that the backend would hold after its recorded operations.
+	fn registered(backend: &Arc<Mutex<FakeBackendState>>) -> Vec<(PathBuf, RecursiveMode)> {
+		let mut registered: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+		for operation in &backend.lock().unwrap().operations {
+			match operation {
+				Operation::WatchBatch(watches) => {
+					for (path, mode) in watches {
+						registered.retain(|(existing, _)| existing != path);
+						registered.push((path.clone(), *mode));
+					}
+				}
+				Operation::Unwatch(path) => registered.retain(|(existing, _)| existing != path),
+				_ => {}
+			}
+		}
+		registered.sort_by(|(left, _), (right, _)| left.cmp(right));
+		registered
+	}
+
+	#[test]
+	fn fsevents_root_changes_leave_the_coverage_of_other_roots_alone() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/a", "/a/root", "/b", "/b/root"] {
+			directory(&scanner, path);
+		}
+		let a = || WatchedPath::recursive("/a/root");
+		let b = || WatchedPath::recursive("/b/root");
+		let event = |path: &str| notify::Event::new(EventKind::Any).add_path(PathBuf::from(path));
+
+		recursor.reconcile(&[a()], filter([]));
+		drain(&mut recursor);
+		let only_a = registered(&backend);
+		backend.lock().unwrap().operations.clear();
+
+		recursor.reconcile(&[a(), b()], filter([]));
+		drain(&mut recursor);
+		let operations = backend.lock().unwrap().operations.clone();
+		assert_eq!(
+			operations,
+			[Operation::WatchBatch(vec![
+				(PathBuf::from("/b"), RecursiveMode::NonRecursive),
+				(PathBuf::from("/b/root"), RecursiveMode::Recursive),
+			])]
+		);
+		assert!(recursor.event_is_public(&event("/a/root/file")));
+		assert!(recursor.event_is_public(&event("/b/root/file")));
+
+		recursor.reconcile(&[b()], filter([]));
+		drain(&mut recursor);
+		let removed: Vec<_> = only_a.into_iter().map(|(path, _)| path).collect();
+		let operations = backend.lock().unwrap().operations.clone();
+		assert!(operations[1..].iter().all(|operation| match operation {
+			Operation::Unwatch(path) => removed.contains(path),
+			Operation::WatchBatch(watches) => watches.is_empty(),
+			_ => false,
+		}));
+		assert_eq!(
+			registered(&backend),
+			[
+				(PathBuf::from("/b"), RecursiveMode::NonRecursive),
+				(PathBuf::from("/b/root"), RecursiveMode::Recursive),
+			]
+		);
+		assert!(!recursor.event_is_public(&event("/a/root/file")));
+		assert!(!recursor.needs_retry());
+	}
+
+	#[test]
+	fn fsevents_a_wider_root_keeps_the_registration_that_it_covers() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/root", "/root/child"] {
+			directory(&scanner, path);
+		}
+		entries(&scanner, "/root", &["/root/child"]);
+		recursor.reconcile(&[WatchedPath::recursive("/root/child")], filter([]));
+		drain(&mut recursor);
+
+		recursor.reconcile(&[WatchedPath::recursive("/root")], filter([]));
+		drain(&mut recursor);
+		let wide = registered(&backend);
+		assert!(wide.contains(&(PathBuf::from("/root"), RecursiveMode::Recursive)));
+		assert!(wide.contains(&(PathBuf::from("/root/child"), RecursiveMode::Recursive)));
+
+		recursor.reconcile(&[WatchedPath::non_recursive("/root")], filter([]));
+		drain(&mut recursor);
+		assert!(!registered(&backend)
+			.iter()
+			.any(|(path, _)| path == Path::new("/root/child")));
+	}
+
+	#[test]
+	fn fsevents_alternating_aliases_stay_registered() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/alias", "/target"] {
+			scanner
+				.lock()
+				.unwrap()
+				.directories
+				.insert(path.into(), "/target".into());
+		}
+		for path in ["/alias", "/target", "/alias"] {
+			recursor.reconcile(&[WatchedPath::recursive(path)], filter([]));
+			drain(&mut recursor);
+			// Both paths name one registration in the backend, so the current one must be the last
+			// that was added.
+			let last = watch_batches(&backend)
+				.into_iter()
+				.flatten()
+				.rev()
+				.find(|(watched, _)| watched != Path::new("/"))
+				.map(|(watched, _)| watched);
+			assert_eq!(last.as_deref(), Some(Path::new(path)));
+		}
+		assert!(!backend
+			.lock()
+			.unwrap()
+			.operations
+			.iter()
+			.any(|operation| matches!(operation, Operation::Unwatch(_))));
+	}
+
+	#[test]
+	fn fsevents_a_wider_root_replaces_coverage_that_reports_other_paths() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/root", "/root/child"] {
+			directory(&scanner, path);
+		}
+		entries(&scanner, "/root", &["/root/child"]);
+		scanner
+			.lock()
+			.unwrap()
+			.directories
+			.insert("/alias".into(), "/root/child".into());
+		recursor.reconcile(&[WatchedPath::recursive("/alias")], filter([]));
+		drain(&mut recursor);
+
+		recursor.reconcile(&[WatchedPath::recursive("/root")], filter([]));
+		drain(&mut recursor);
+		assert_eq!(unwatched(&backend, "/root/child"), 1);
+		// Events named after the previous root would be dropped.
+		assert!(!recursor.event_is_public(
+			&notify::Event::new(EventKind::Any).add_path("/alias/deep/file".into())
+		));
+	}
+
+	#[test]
+	fn fsevents_a_non_recursive_alias_does_not_narrow_a_recursive_root() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		directory(&scanner, "/target");
+		scanner
+			.lock()
+			.unwrap()
+			.directories
+			.insert("/alias".into(), "/target".into());
+		let target = WatchedPath::recursive("/target");
+		recursor.reconcile(&[target.clone()], filter([]));
+		drain(&mut recursor);
+		backend.lock().unwrap().operations.clear();
+
+		recursor.reconcile(&[target, WatchedPath::non_recursive("/alias")], filter([]));
+		drain(&mut recursor);
+		assert_eq!(watch_batches(&backend), Vec::<Vec<_>>::new());
+		assert!(recursor
+			.event_is_public(&notify::Event::new(EventKind::Any).add_path("/target/file".into())));
+	}
+
+	#[test]
+	fn fsevents_a_removed_root_that_leads_elsewhere_rebuilds_the_backend() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/a", "/b"] {
+			directory(&scanner, path);
+		}
+		let b = WatchedPath::recursive("/b");
+		recursor.reconcile(&[WatchedPath::recursive("/a"), b.clone()], filter([]));
+		drain(&mut recursor);
+
+		scanner
+			.lock()
+			.unwrap()
+			.directories
+			.insert("/a".into(), "/b".into());
+		recursor.reconcile(&[b], filter([]));
+		run_until_rebuild(&mut recursor);
+		assert_eq!(unwatched(&backend, "/a"), 0);
+	}
+
+	#[test]
+	fn fsevents_a_retargeted_root_removes_the_previous_target() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		let point_at = |target: &str| {
+			scanner
+				.lock()
+				.unwrap()
+				.directories
+				.insert("/alias".into(), target.into());
+		};
+		directory(&scanner, "/other");
+		let alias = WatchedPath::recursive("/alias");
+		point_at("/target-a");
+		recursor.reconcile(&[alias.clone()], filter([]));
+		drain(&mut recursor);
+
+		point_at("/target-b");
+		recursor.reconcile(&[alias, WatchedPath::recursive("/other")], filter([]));
+		drain(&mut recursor);
+		assert_eq!(unwatched(&backend, "/target-a"), 1);
+		assert!(watch_batches(&backend)[1]
+			.contains(&(PathBuf::from("/alias"), RecursiveMode::Recursive)));
+	}
+
+	#[test]
+	fn fsevents_queued_coverage_is_not_a_retry() {
+		let (mut recursor, _backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/a", "/b"] {
+			directory(&scanner, path);
+		}
+		let a = WatchedPath::recursive("/a");
+		recursor.reconcile(&[a.clone()], filter([]));
+		drain(&mut recursor);
+
+		// Another pathset change can arrive before this one has been carried out.
+		recursor.reconcile(&[a, WatchedPath::recursive("/b")], filter([]));
+		assert!(!recursor.needs_retry());
+	}
+
+	#[test]
+	fn fsevents_a_failed_removal_rebuilds_the_backend() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/a", "/b"] {
+			directory(&scanner, path);
+		}
+		recursor.reconcile(&[WatchedPath::recursive("/a")], filter([]));
+		drain(&mut recursor);
+		backend
+			.lock()
+			.unwrap()
+			.generic_unwatch_failures
+			.insert("/a".into(), 1);
+
+		recursor.reconcile(&[WatchedPath::recursive("/b")], filter([]));
+		assert_eq!(run_until_rebuild(&mut recursor).len(), 1);
 	}
 
 	#[test]

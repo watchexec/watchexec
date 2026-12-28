@@ -332,11 +332,10 @@ pub async fn from_environment(appname: Option<&str>) -> (Vec<IgnoreFile>, Vec<Er
 
 	let mut found_git_global = false;
 	match File::from_environment_overrides().and_then(|mut env| {
-		File::from_globals()
-			.and_then(move |glo| {
-				env.append(glo)?;
-				Ok(env)
-			})
+		File::from_globals().and_then(move |glo| {
+			env.append(glo)?;
+			Ok(env)
+		})
 	}) {
 		Err(err) => errors.push(Error::new(ErrorKind::Other, err)),
 		Ok(config) => {

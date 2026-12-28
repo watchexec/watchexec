@@ -59,7 +59,7 @@ pub struct FilteringArgs {
 		help_heading = OPTSET_FILTERING,
 		value_hint = ValueHint::AnyPath,
 		value_name = "PATH",
-		display_order = 231,
+		display_order = 232,
 	)]
 	pub non_recursive_paths: Vec<PathBuf>,
 
@@ -77,7 +77,7 @@ pub struct FilteringArgs {
 		help_heading = OPTSET_FILTERING,
 		value_hint = ValueHint::AnyPath,
 		value_name = "PATH",
-		display_order = 232,
+		display_order = 231,
 	)]
 	pub watch_file: Option<PathBuf>,
 
@@ -91,7 +91,7 @@ pub struct FilteringArgs {
 	#[arg(
 		long,
 		help_heading = OPTSET_FILTERING,
-		display_order = 145,
+		display_order = 146,
 	)]
 	pub no_vcs_ignore: bool,
 
@@ -124,7 +124,7 @@ pub struct FilteringArgs {
 		long,
 		help_heading = OPTSET_FILTERING,
 		verbatim_doc_comment,
-		display_order = 144,
+		display_order = 145,
 	)]
 	pub no_project_ignore: bool,
 
@@ -147,7 +147,7 @@ pub struct FilteringArgs {
 		long,
 		help_heading = OPTSET_FILTERING,
 		verbatim_doc_comment,
-		display_order = 142,
+		display_order = 143,
 	)]
 	pub no_global_ignore: bool,
 
@@ -302,9 +302,14 @@ pub struct FilteringArgs {
 	///
 	///   'all(.tags[] | select(.kind == "path"); .absolute | test("[.]test[.]js$")) | not'
 	///
-	/// Pass any event that creates a file:
+	/// Pass events that create a file or directory:
 	///
 	///   'any(.tags[] | select(.kind == "fs"); .simple == "create")'
+	///
+	/// Filter out events whose paths are all known directories. This accepts events without
+	/// paths and events with an unknown file type, such as some removals.
+	///
+	///   '[.tags[] | select(.kind == "path")] | (length == 0 or any(.[]; .filetype != "dir"))'
 	///
 	/// Pass events that touch executable files:
 	///
@@ -390,7 +395,7 @@ pub struct FilteringArgs {
 		long = "no-meta",
 		help_heading = OPTSET_FILTERING,
 		conflicts_with = "filter_fs_events",
-		display_order = 142,
+		display_order = 144,
 	)]
 	pub filter_fs_meta: bool,
 
@@ -405,7 +410,7 @@ pub struct FilteringArgs {
 	#[arg(
 		long = "no-follow-symlinks",
 		help_heading = OPTSET_FILTERING,
-		display_order = 233,
+		display_order = 142,
 	)]
 	pub no_follow_symlinks: bool,
 }

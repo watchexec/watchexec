@@ -60,11 +60,11 @@ impl From<ExitStatus> for ProcessEnd {
 			(Some(code), None, _) => {
 				NonZeroI64::try_from(i64::from(code)).map_or(Self::Success, Self::ExitError)
 			}
-			(None, Some(_), Some(stopsig)) => {
+			(None, _, Some(stopsig)) => {
 				NonZeroI32::try_from(stopsig).map_or(Self::Success, Self::ExitStop)
 			}
 			#[cfg(not(target_os = "vxworks"))]
-			(None, Some(_), _) if es.continued() => Self::Continued,
+			(None, _, _) if es.continued() => Self::Continued,
 			(None, Some(signal), _) => Self::ExitSignal(signal.into()),
 			(None, None, _) => Self::Success,
 		}
@@ -133,5 +133,49 @@ impl ProcessEnd {
 	#[must_use]
 	pub fn into_exitstatus(self) -> ExitStatus {
 		unimplemented!()
+	}
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+	use super::*;
+	use std::os::unix::process::ExitStatusExt;
+
+	#[test]
+	fn converts_stopped_status() {
+		let status = ExitStatus::from_raw((19 << 8) | 0x7f);
+		assert_eq!(status.code(), None);
+		assert_eq!(status.signal(), None);
+		assert_eq!(status.stopped_signal(), Some(19));
+		assert_eq!(
+			ProcessEnd::from(status),
+			ProcessEnd::ExitStop(NonZeroI32::new(19).unwrap())
+		);
+	}
+
+	#[test]
+	fn converts_continued_status() {
+		let status = ExitStatus::from_raw(0xffff);
+		assert_eq!(status.code(), None);
+		assert_eq!(status.signal(), None);
+		assert_eq!(status.stopped_signal(), None);
+		assert!(status.continued());
+		assert_eq!(ProcessEnd::from(status), ProcessEnd::Continued);
+	}
+
+	#[test]
+	fn converts_terminated_status() {
+		assert_eq!(
+			ProcessEnd::from(ExitStatus::from_raw(0)),
+			ProcessEnd::Success
+		);
+		assert_eq!(
+			ProcessEnd::from(ExitStatus::from_raw(7 << 8)),
+			ProcessEnd::ExitError(NonZeroI64::new(7).unwrap())
+		);
+		assert_eq!(
+			ProcessEnd::from(ExitStatus::from_raw(15)),
+			ProcessEnd::ExitSignal(15.into())
+		);
 	}
 }

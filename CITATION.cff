@@ -4,7 +4,7 @@ message: |
 title: "Watchexec: a tool to react to filesystem changes, and a crate ecosystem to power it"
 
 version: "2.9.1"
-date-released: 2026-12-10
+date-released: 2026-12-12
 
 repository-code: https://github.com/watchexec/watchexec
 license: Apache-2.0

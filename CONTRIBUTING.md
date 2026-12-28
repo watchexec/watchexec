@@ -36,12 +36,31 @@ To use [Tokio Console](https://github.com/tokio-rs/console):
 
 - Maintainers are busy or may not have the bandwidth, be patient.
 - AI assistance is not prohibited, but must be disclosed. This can be a
-  `Co-authored-by: Name <email>` commit trailer or similar.
+  `Co-authored-by: Name <email>` commit trailer or similar. There must also be [a person behind the
+  PR](#ai-and-people).
 - Do _not_ change the version number in the PR.
 - Do _not_ change Cargo.toml or other project metadata, unless specifically asked for, or if that's
   the point of the PR (like adding a crates.io category).
 
 Apart from that, welcome and thank you for your time!
+
+### AI and people
+
+Use whatever tools you like to write a change, but a person has to be the one contributing it. That
+means someone who:
+
+- wants this particular change, and can say why in their own words;
+- asked for the PR to be opened, after looking at what's in it;
+- reads the review, and decides what to do about it. An agent can help you write a reply, but
+  shouldn't be holding the conversation for you.
+
+Please don't point an agent at the issue tracker to find things to fix, or leave one to open PRs and
+answer comments in the background. Reviewing takes a person's time and attention, and it's only fair
+that there's a person on the other side. PRs which seem to have nobody behind them may be closed
+without a review, even if the code is fine.
+
+If you'd like to help but don't have a change in mind, the tokens are appreciated, but they're not
+what the project is short of. [A donation](https://liberapay.com/passcod) goes further.
 
 
 ## Releasing
@@ -97,10 +116,53 @@ These are generic guides for implementing specific bits of functionality.
 - you may need to [add to the event tag
   enum](https://github.com/watchexec/watchexec/blob/main/crates/events/src/event.rs).
 
+### Adding a CLI option
+
+Options live in [`crates/cli/src/args/`](https://github.com/watchexec/watchexec/tree/main/crates/cli/src/args),
+in the file for their section (`help_heading`). Every visible option needs a `display_order`, which
+sorts it **alphabetically by long name** within its section of `--help` and the manpage.
+
+The number is not a priority, nor the next free number. It is:
+
+> 10 × the position in the alphabet of the first letter of the long name, plus its rank among the
+> options of the same section which start with that letter, counting from 0
+
+| a | b | c | d | e | f | g | h | i | j | k | l | m |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 100 | 110 | 120 | 130 |
+
+| n | o | p | q | r | s | t | u | v | w | x | y | z |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 140 | 150 | 160 | 170 | 180 | 190 | 200 | 210 | 220 | 230 | 240 | 250 | 260 |
+
+- Use the long name as typed, not the Rust field name or the short flag: `signal_map` is
+  `--map-signal`, so it goes under M, at 130. An option with only a
+  short flag, like `-n`, uses that letter as its name.
+- Numbers are per section. `--delay-run` (Command) and `--debounce` (Events) are both 40.
+- If the new option sorts before others with the same letter, renumber those. For example, Events has
+  `--emit-events-to` at 50 and `--exit-on-error` at 51. Adding `--example` would make it 51, and move
+  `--exit-on-error` to 52.
+
+A unit test checks the numbers, and prints the expected one for each option that is wrong:
+
+```console
+$ cargo test -p watchexec-cli display_order
+```
+
+Then regenerate the manpage and completions, which CI checks:
+
+```console
+$ cargo run -p watchexec-cli -- --manual > doc/watchexec.1
+$ bin/completions
+```
+
+Leave `doc/watchexec.1.md` alone: it is regenerated when preparing a release.
+
 ### Process a new event in the CLI
 
 - add an option to the
-  [args](https://github.com/watchexec/watchexec/blob/main/crates/cli/src/args.rs) if necessary
+  [args](https://github.com/watchexec/watchexec/blob/main/crates/cli/src/args.rs) if necessary (see
+  [Adding a CLI option](#adding-a-cli-option))
 
 - add to the [runtime
   config](https://github.com/watchexec/watchexec/blob/main/crates/cli/src/config.rs) when
