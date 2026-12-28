@@ -2,6 +2,7 @@
 
 ## Next (YYYY-MM-DD)
 - Fix: use far less CPU when many files are created or removed, or in a rescan, where directories are watched separately.
+- Fix: keep filesystem events which arrive faster than they can be handled, instead of dropping them.
 ## v8.5.1 (2026-12-28)
 - Fix: ignore path events without a file event kind when reporting environment variables.
 - Fix: keep the `FSEvents` watcher when the pathset changes, preserving pending events on roots which stay watched ([#1185](https://github.com/watchexec/watchexec/issues/1185))

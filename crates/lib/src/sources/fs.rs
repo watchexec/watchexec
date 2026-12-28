@@ -20,13 +20,13 @@ mod backend;
 mod recursor;
 
 use std::{
-	collections::{HashMap, HashSet, VecDeque},
+	collections::{BTreeMap, HashMap, HashSet, VecDeque},
 	fs::metadata,
 	mem::take,
 	path::PathBuf,
 	sync::{
 		atomic::{AtomicU64, Ordering},
-		Arc, Mutex,
+		Arc, Mutex, MutexGuard,
 	},
 	time::Duration,
 };
@@ -175,16 +175,64 @@ struct OrdinaryMessage {
 	event: notify::Event,
 }
 
+/// The events which arrive while the ordinary channel is full.
+///
+/// Only the latest event of each kind is kept for each set of paths, so the size is limited by how
+/// many paths change and not by how often they do.
+#[derive(Default)]
+struct Overflow {
+	next: u64,
+	messages: BTreeMap<u64, OrdinaryMessage>,
+	latest: HashMap<(EventKind, Vec<PathBuf>), u64>,
+}
+
+impl Overflow {
+	fn is_empty(&self) -> bool {
+		self.messages.is_empty()
+	}
+
+	fn push(&mut self, message: OrdinaryMessage) {
+		let key = (message.event.kind, message.event.paths.clone());
+		if let Some(superseded) = self.latest.insert(key, self.next) {
+			self.messages.remove(&superseded);
+		}
+		self.messages.insert(self.next, message);
+		self.next += 1;
+	}
+
+	fn pop(&mut self) -> Option<OrdinaryMessage> {
+		let (_, message) = self.messages.pop_first()?;
+		if self.messages.is_empty() {
+			// Also release the memory that a large burst needed.
+			*self = Self::default();
+		} else {
+			self.latest
+				.remove(&(message.event.kind, message.event.paths.clone()));
+		}
+		Some(message)
+	}
+}
+
 #[derive(Default)]
 struct CallbackFence {
 	generation: AtomicU64,
 	topology_enqueued: AtomicU64,
 	serial: Mutex<()>,
+	/// Ordinary events which didn't fit in the channel, to be handled once it's empty.
+	overflow: Mutex<Overflow>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct PendingReady {
 	topology_fence: Option<u64>,
+}
+
+impl CallbackFence {
+	fn overflow(&self) -> MutexGuard<'_, Overflow> {
+		self.overflow
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
 }
 
 fn dispatch_callback_event(
@@ -233,13 +281,21 @@ fn dispatch_callback_event(
 				}
 				sequence
 			};
-			match ordinary.try_send(OrdinaryMessage {
+			let message = OrdinaryMessage {
 				generation,
 				topology_sequence,
 				event,
-			}) {
-				Err(mpsc::error::TrySendError::Full(_)) => {
-					debug!("filesystem callback event lane is full; dropping ordinary event");
+			};
+			let mut overflow = callback_fence.overflow();
+			if !overflow.is_empty() {
+				// Stay behind the events which are already there.
+				overflow.push(message);
+				return;
+			}
+			match ordinary.try_send(message) {
+				Err(mpsc::error::TrySendError::Full(message)) => {
+					debug!("filesystem callback event lane is full; using the overflow");
+					overflow.push(message);
 				}
 				Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
 			}
@@ -266,6 +322,8 @@ struct WorkerState {
 	ordinary: mpsc::Sender<OrdinaryMessage>,
 	callback_fence: Arc<CallbackFence>,
 	events: priority::Sender<Event, Priority>,
+	/// The next event to send, if the events channel was full.
+	undelivered: Option<Event>,
 	processed_topology: u64,
 	retained_generations: HashSet<u64>,
 	pending_ready: Option<PendingReady>,
@@ -289,6 +347,7 @@ impl WorkerState {
 			ordinary,
 			callback_fence,
 			events,
+			undelivered: None,
 			processed_topology: 0,
 			retained_generations: HashSet::new(),
 			pending_ready: None,
@@ -593,8 +652,9 @@ impl WorkerState {
 			.applied
 			.as_ref()
 			.map_or_else(Watcher::default, |applied| applied.watcher);
-		if let Err(error) = process_event(Ok(message.event), watcher, &self.events) {
-			errors.push_back(error);
+		match process_event(Ok(message.event), watcher, &self.events) {
+			Ok(undelivered) => self.undelivered = undelivered,
+			Err(error) => errors.push_back(error),
 		}
 	}
 }
@@ -762,7 +822,15 @@ async fn run_worker(
 			}
 		}
 
-		if state.pending_ready.is_none() {
+		if let Some(event) = state.undelivered.take() {
+			match try_deliver(event, &state.events) {
+				Ok(None) => progressed = true,
+				Ok(undelivered) => state.undelivered = undelivered,
+				Err(error) => runtime_errors.push_back(error),
+			}
+		}
+
+		if state.pending_ready.is_none() && state.undelivered.is_none() {
 			if let Some(message) = pending_ordinary.take() {
 				if state.ordinary_ready(&message) {
 					state.handle_ordinary(message, &mut runtime_errors);
@@ -772,15 +840,11 @@ async fn run_worker(
 				}
 			}
 			if pending_ordinary.is_none() {
-				match ordinary_rx.try_recv() {
-					Ok(message) => {
-						pending_ordinary = Some(message);
-						progressed = true;
-					}
-					Err(
-						mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected,
-					) => {}
-				}
+				// Later events also go to the overflow until it's empty, so while it's locked, the
+				// channel only has events which are older than those in it.
+				let mut overflow = state.callback_fence.overflow();
+				pending_ordinary = ordinary_rx.try_recv().ok().or_else(|| overflow.pop());
+				progressed |= pending_ordinary.is_some();
 			}
 		}
 
@@ -810,6 +874,12 @@ async fn run_worker(
 			}
 			Some(message) = control_rx.recv(), if control_allowed => {
 				state.handle_control(message, &mut runtime_errors);
+			}
+			result = deliver(state.undelivered.clone(), &state.events), if state.undelivered.is_some() => {
+				state.undelivered = None;
+				if let Err(error) = result {
+					runtime_errors.push_back(error);
+				}
 			}
 			Some(message) = ordinary_rx.recv(), if pending_ordinary.is_none() && state.pending_ready.is_none() => {
 				pending_ordinary = Some(message);
@@ -904,7 +974,7 @@ fn process_event(
 	nev: Result<notify::Event, notify::Error>,
 	kind: Watcher,
 	n_events: &priority::Sender<Event, Priority>,
-) -> Result<(), RuntimeError> {
+) -> Result<Option<Event>, RuntimeError> {
 	let nev = nev.map_err(|err| RuntimeError::FsWatcher {
 		kind,
 		err: FsWatcherError::Event(err),
@@ -944,22 +1014,41 @@ fn process_event(
 	};
 
 	trace!(?event, "processed notify event into watchexec event");
-	match n_events.try_send(event, Priority::Normal) {
-		Ok(()) => {}
-		Err(priority::TrySendError::Full(_)) => {
-			debug!(
-				"fs watcher event channel is full; dropping event \
-				 (tune Config::event_channel_size if this happens often)"
-			);
-		}
-		Err(priority::TrySendError::Closed(event)) => {
-			return Err(RuntimeError::EventChannelSend {
-				ctx: "fs watcher",
-				err: priority::SendError(event),
-			});
-		}
-	}
+	try_deliver(event, n_events)
+}
 
+/// Send an event if there's room, or else return it.
+fn try_deliver(
+	event: Event,
+	n_events: &priority::Sender<Event, Priority>,
+) -> Result<Option<Event>, RuntimeError> {
+	match n_events.try_send(event, Priority::Normal) {
+		Ok(()) => Ok(None),
+		Err(priority::TrySendError::Full((event, _))) => {
+			trace!("fs watcher event channel is full; waiting");
+			Ok(Some(event))
+		}
+		Err(priority::TrySendError::Closed(event)) => Err(RuntimeError::EventChannelSend {
+			ctx: "fs watcher",
+			err: priority::SendError(event),
+		}),
+	}
+}
+
+/// Send an event once there's room.
+async fn deliver(
+	event: Option<Event>,
+	n_events: &priority::Sender<Event, Priority>,
+) -> Result<(), RuntimeError> {
+	if let Some(event) = event {
+		n_events
+			.send(event, Priority::Normal)
+			.await
+			.map_err(|err| RuntimeError::EventChannelSend {
+				ctx: "fs watcher",
+				err,
+			})?;
+	}
 	Ok(())
 }
 
@@ -968,7 +1057,7 @@ mod tests {
 	use super::{
 		dispatch_callback_event, process_event, recursion_strategy, run_worker,
 		strategy_requires_recreation, topology_messages, worker, CallbackFence, ControlMessage,
-		OrdinaryMessage, RecursionStrategy, Topology, Watcher, WorkerState,
+		OrdinaryMessage, Overflow, RecursionStrategy, Topology, Watcher, WorkerState,
 	};
 	use crate::{
 		error::{FsWatcherError, RuntimeError},
@@ -988,11 +1077,6 @@ mod tests {
 	use tokio::sync::mpsc;
 	use watchexec_events::{FileType, Priority};
 
-	// Regression test for issue #920: when the bounded event channel is full,
-	// `process_event` used to propagate `RuntimeError::EventChannelTrySend`,
-	// surfacing "cannot send event from fs watcher: sending into a full channel"
-	// to the user as a non-fatal error for every dropped event. It should instead
-	// drop the event gracefully and return `Ok(())`.
 	#[test]
 	fn backend_strategy_matches_notify_capabilities() {
 		assert_eq!(
@@ -1094,19 +1178,40 @@ mod tests {
 		}
 	}
 
+	// A full channel must not be a runtime error (#920), nor lose the event.
 	#[test]
-	fn process_event_drops_when_channel_full() {
+	fn process_event_returns_the_event_when_channel_full() {
 		let (ev_s, _ev_r) = priority::bounded::<watchexec_events::Event, Priority>(1);
-		let nev = Ok(notify::Event::new(EventKind::Any));
+		let nev = || Ok(notify::Event::new(EventKind::Any));
+		let first = process_event(nev(), super::Watcher::default(), &ev_s);
+		assert!(matches!(first, Ok(None)), "{first:?}");
+		let second = process_event(nev(), super::Watcher::default(), &ev_s);
+		assert!(matches!(second, Ok(Some(_))), "{second:?}");
+	}
 
-		assert!(process_event(nev, super::Watcher::default(), &ev_s).is_ok());
-
-		let nev = Ok(notify::Event::new(EventKind::Any));
-		let res = process_event(nev, super::Watcher::default(), &ev_s);
-		assert!(
-			res.is_ok(),
-			"full channel should drop the event silently, not return a RuntimeError (got {res:?})",
-		);
+	#[test]
+	fn overflow_keeps_the_latest_event_of_each_kind_for_each_path() {
+		let create = EventKind::Create(notify::event::CreateKind::File);
+		let remove = EventKind::Remove(RemoveKind::File);
+		let mut overflow = Overflow::default();
+		for (generation, kind, path) in [
+			(1, create, "a"),
+			(2, remove, "a"),
+			(3, create, "b"),
+			(4, create, "a"),
+		] {
+			overflow.push(OrdinaryMessage {
+				generation,
+				topology_sequence: 0,
+				event: notify::Event::new(kind).add_path(path.into()),
+			});
+		}
+		let kept: Vec<_> = std::iter::from_fn(|| overflow.pop())
+			.map(|message| message.generation)
+			.collect();
+		// `a` was created last, so its creation must stay after its removal.
+		assert_eq!(kept, [2, 3, 4]);
+		assert!(overflow.latest.is_empty());
 	}
 
 	#[test]

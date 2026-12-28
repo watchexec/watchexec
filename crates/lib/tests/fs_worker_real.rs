@@ -114,7 +114,17 @@ impl FsHarness {
 		follow_symlinks: bool,
 		filterer: impl Filterer + 'static,
 	) -> Self {
-		let config = Arc::new(Config::default());
+		Self::start_with_config(case, paths, follow_symlinks, filterer, Config::default()).await
+	}
+
+	async fn start_with_config(
+		case: WatcherCase,
+		paths: Vec<WatchedPath>,
+		follow_symlinks: bool,
+		filterer: impl Filterer + 'static,
+		config: Config,
+	) -> Self {
+		let config = Arc::new(config);
 		config.file_watcher(case.watcher);
 		config.follow_symlinks(follow_symlinks);
 		config.filterer(filterer);
@@ -675,6 +685,51 @@ async fn a_change_just_before_a_pathset_change_is_reported_for_a_root_that_stays
 					"removing a file just before changing the pathset",
 				)
 				.await;
+		}
+		harness.shutdown().await;
+	}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_larger_than_the_event_channel_is_reported_in_full() {
+	for case in managed_watcher_cases() {
+		let temp = make_tempdir(case, "burst");
+		let mut config = Config::default();
+		config.event_channel_size = 4;
+		let mut harness = FsHarness::start_with_config(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			(),
+			config,
+		)
+		.await;
+
+		let files: Vec<_> = (0..500)
+			.map(|index| temp.path().join(format!("file-{index}")))
+			.collect();
+		for file in &files {
+			write_file(file, "content");
+		}
+		// Let the events pile up before any is received.
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+
+		let mut missing: std::collections::HashSet<_> = files.into_iter().collect();
+		let deadline = Instant::now() + TEST_TIMEOUT;
+		while !missing.is_empty() {
+			let received = timeout(
+				deadline.saturating_duration_since(Instant::now()),
+				harness.events.recv(),
+			)
+			.await;
+			let Ok(Ok((event, _))) = received else {
+				panic!("{}: {} files weren't reported", case.name, missing.len());
+			};
+			for path in event_paths(&event) {
+				for alias in harness.aliases_for(&path) {
+					missing.remove(&alias);
+				}
+			}
 		}
 		harness.shutdown().await;
 	}

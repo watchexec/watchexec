@@ -170,7 +170,8 @@ pub struct Config {
 	/// The buffer size of the channel which carries events.
 	///
 	/// The default (4096) is usually fine. If you expect a much larger throughput of events,
-	/// adjusting this value may help.
+	/// adjusting this value may help. Filesystem events which don't fit are kept until there's
+	/// room, but repeated events of the same kind for the same path may be merged.
 	///
 	/// This is unchangeable at runtime and must be set before Watchexec instantiation.
 	pub event_channel_size: usize,
