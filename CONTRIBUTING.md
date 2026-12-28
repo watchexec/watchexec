@@ -117,11 +117,18 @@ The number is not a priority, nor the next free number. It is:
 | 140 | 150 | 160 | 170 | 180 | 190 | 200 | 210 | 220 | 230 | 240 | 250 | 260 |
 
 - Use the long name as typed, not the Rust field name or the short flag: `signal_map` is
-  `--map-signal`, so it goes under M, at 130.
+  `--map-signal`, so it goes under M, at 130. An option with only a
+  short flag, like `-n`, uses that letter as its name.
 - Numbers are per section. `--delay-run` (Command) and `--debounce` (Events) are both 40.
 - If the new option sorts before others with the same letter, renumber those. For example, Events has
   `--emit-events-to` at 50 and `--exit-on-error` at 51. Adding `--example` would make it 51, and move
   `--exit-on-error` to 52.
+
+A unit test checks the numbers, and prints the expected one for each option that is wrong:
+
+```console
+$ cargo test -p watchexec-cli display_order
+```
 
 Then regenerate the manpage and completions, which CI checks:
 
@@ -129,6 +136,8 @@ Then regenerate the manpage and completions, which CI checks:
 $ cargo run -p watchexec-cli -- --manual > doc/watchexec.1
 $ bin/completions
 ```
+
+Leave `doc/watchexec.1.md` alone: it is regenerated when preparing a release.
 
 ### Process a new event in the CLI
 
