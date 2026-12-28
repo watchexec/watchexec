@@ -143,10 +143,9 @@ fn pass_program_args_quoted(
 /// skip the rest of it, since control never returns to the shell.
 ///
 /// The first word must also name the program to run: environment assignments (`FOO=1 cmd`),
-/// reserved words that start shell constructs (`time`, `!`, `if`, ...), builtins that have no
-/// external equivalent for `exec` to run (`exec`, `eval`), and subshells (`(cmd)`) are all
-/// excluded, since the shell would otherwise look for a program literally named after them,
-/// or fail to parse.
+/// reserved words that start shell constructs (`time`, `!`, `if`, ...), builtins (`source`, `exit`,
+/// `kill`, ...), and subshells (`(cmd)`) are all excluded, since the shell would otherwise look for
+/// a program literally named after them, or fail to parse.
 fn shell_command_is_execable(command: &str) -> bool {
 	if command.contains([';', '&', '|', '\n']) {
 		return false;
@@ -164,18 +163,74 @@ fn shell_command_is_execable(command: &str) -> bool {
 		return false;
 	}
 
-	// Reserved words start shell constructs, and some builtins have no external
-	// equivalent: the shell must handle them itself or the command breaks.
+	// Reserved words and builtins must stay with the shell: `exec` runs an external program
+	// instead, which may not exist or may behave differently (`kill`, `printf`, `pwd`, `test`).
 	if matches!(
 		first_word,
-		"!" | "{"
-			| "[[" | "case"
+		"!" | "."
+			| ":"
+			| "["
+			| "[["
+			| "alias"
+			| "bind"
+			| "break"
+			| "builtin"
+			| "case"
+			| "cd"
+			| "command"
+			| "compgen"
+			| "complete"
+			| "continue"
 			| "coproc"
-			| "eval" | "exec"
-			| "for" | "function"
-			| "if" | "select"
-			| "time" | "until"
+			| "declare"
+			| "dirs"
+			| "disown"
+			| "enable"
+			| "eval"
+			| "exec"
+			| "exit"
+			| "export"
+			| "fc"
+			| "for"
+			| "function"
+			| "getopts"
+			| "hash"
+			| "help"
+			| "history"
+			| "if"
+			| "jobs"
+			| "kill"
+			| "let"
+			| "local"
+			| "mapfile"
+			| "nocorrect"
+			| "printf"
+			| "pushd"
+			| "pwd"
+			| "read"
+			| "readarray"
+			| "readonly"
+			| "repeat"
+			| "return"
+			| "select"
+			| "set"
+			| "shift"
+			| "shopt"
+			| "source"
+			| "test"
+			| "time"
+			| "times"
+			| "trap"
+			| "type"
+			| "typeset"
+			| "ulimit"
+			| "umask"
+			| "unalias"
+			| "unset"
+			| "until"
+			| "wait"
 			| "while"
+			| "{"
 	) {
 		return false;
 	}
@@ -213,6 +268,22 @@ mod tests {
 		assert!(!shell_command_is_execable("! false"));
 		assert!(!shell_command_is_execable("exec ./run.sh"));
 		assert!(!shell_command_is_execable("eval $(thing)"));
+		for command in [
+			". ./task.sh",
+			"source ./task.sh",
+			"exit 3",
+			"export A=1",
+			":",
+			"set -e",
+			"cd ..",
+			"read value",
+			"wait",
+			"kill -HUP 123",
+			"[ -v HOME ]",
+			"repeat 3 make",
+		] {
+			assert!(!shell_command_is_execable(command), "{command}");
+		}
 		assert!(!shell_command_is_execable("(cd /tmp)"));
 	}
 
