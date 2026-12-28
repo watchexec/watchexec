@@ -5,10 +5,14 @@ use std::{
 	ops::Bound,
 	path::{Path, PathBuf},
 	sync::Arc,
+	time::{Duration, SystemTime},
 };
 
 use normalize_path::NormalizePath;
-use notify::RecursiveMode;
+use notify::{
+	event::{CreateKind, DataChange, MetadataKind, ModifyKind},
+	EventKind, RecursiveMode,
+};
 
 use crate::{
 	error::{FsWatcherError, RuntimeError},
@@ -27,6 +31,8 @@ pub(super) trait Scanner: Send {
 	fn classify(&self, path: &Path, follow_symlinks: bool) -> io::Result<EntryKind>;
 	fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
 	fn scan(&self, path: &Path, visit: &mut dyn FnMut(io::Result<PathBuf>)) -> io::Result<()>;
+	/// How the entry at `path` itself changed at or after `since`, if it did.
+	fn change_since(&self, path: &Path, since: SystemTime) -> Option<EventKind>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +80,65 @@ impl Scanner for FsScanner {
 		}
 		Ok(())
 	}
+
+	fn change_since(&self, path: &Path, since: SystemTime) -> Option<EventKind> {
+		let metadata = fs::symlink_metadata(path).ok()?;
+		let is_recent = |time: io::Result<SystemTime>| time.map_or(false, |time| time >= since);
+		// Unlike the other times, programs can't set the change time. It covers every change.
+		#[cfg(unix)]
+		if !is_recent(change_time(&metadata)) {
+			return None;
+		}
+		if is_recent(metadata.created()) {
+			Some(EventKind::Create(CreateKind::File))
+		} else if is_recent(metadata.modified()) {
+			Some(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+		} else if cfg!(unix) {
+			Some(EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)))
+		} else {
+			None
+		}
+	}
+}
+
+#[cfg(unix)]
+fn change_time(metadata: &fs::Metadata) -> io::Result<SystemTime> {
+	use std::os::unix::fs::MetadataExt;
+	unix_time(metadata.ctime(), metadata.ctime_nsec())
+		.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+#[cfg(unix)]
+fn unix_time(secs: i64, nanos: i64) -> Option<SystemTime> {
+	let since_epoch = Duration::new(secs.try_into().ok()?, nanos.try_into().ok()?);
+	SystemTime::UNIX_EPOCH.checked_add(since_epoch)
+}
+
+/// The current time, as the filesystem would record it.
+///
+/// Linux stamps files from a clock which only advances on each timer tick, so a file written just
+/// after reading the precise clock can have an earlier time.
+fn filesystem_now() -> SystemTime {
+	#[cfg(any(target_os = "linux", target_os = "android"))]
+	{
+		let mut now = libc::timespec {
+			tv_sec: 0,
+			tv_nsec: 0,
+		};
+		// SAFETY: `clock_gettime` requires a pointer which is valid for writing a `timespec`.
+		// `now` is an initialised local which isn't otherwise borrowed during the call.
+		let result = unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut now) };
+		if result == 0 {
+			#[allow(
+				clippy::useless_conversion,
+				reason = "these are narrower than i64 on 32-bit targets"
+			)]
+			if let Some(now) = unix_time(now.tv_sec.into(), now.tv_nsec.into()) {
+				return now;
+			}
+		}
+	}
+	SystemTime::now()
 }
 
 type Root = WatchedPath;
@@ -153,14 +218,39 @@ enum Work {
 	Candidate {
 		root: Root,
 		path: PathBuf,
+		found: Found,
 		transient_retries: u8,
 	},
 	Scan {
 		root: Root,
 		path: PathBuf,
+		found: Found,
 		transient_retries: u8,
 	},
 	Probe(PathBuf),
+}
+
+/// How a candidate was found, which decides whether its creation or change is reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+	/// By a creation event. There's no need to report it again, but anything in it is new too.
+	Created,
+	/// By another event. What's in it isn't new.
+	Event,
+	/// In a new directory, perhaps before that was watched.
+	InNewDirectory,
+	/// By walking a root. It may have changed after the walk began and before it was watched.
+	Walk,
+}
+
+impl Found {
+	/// How the entries of a directory are found.
+	const fn entries(self) -> Self {
+		match self {
+			Self::Created | Self::InNewDirectory => Self::InNewDirectory,
+			Self::Event | Self::Walk => Self::Walk,
+		}
+	}
 }
 
 impl Work {
@@ -193,6 +283,8 @@ pub(super) struct StepResult {
 	pub(super) errors: Vec<RuntimeError>,
 	pub(super) rebuild_backend: bool,
 	pub(super) initial_paths: Vec<PathBuf>,
+	/// Changes which may have happened before there was a watch for them.
+	pub(super) changes: Vec<(PathBuf, EventKind)>,
 }
 
 const TRANSIENT_RETRIES: u8 = 1;
@@ -240,6 +332,8 @@ pub(super) struct Recursor {
 	filter: Arc<dyn Filterer>,
 	roots: HashSet<Root>,
 	epoch: u64,
+	/// When the walk of the roots began.
+	walk_began: SystemTime,
 	/// Ordered, so that what is below a path is found without looking at every watch.
 	logical: BTreeMap<PathBuf, LogicalWatch>,
 	physical: HashMap<Identity, PhysicalWatch>,
@@ -292,6 +386,7 @@ impl Recursor {
 			filter,
 			roots: HashSet::new(),
 			epoch: 0,
+			walk_began: filesystem_now(),
 			logical: BTreeMap::new(),
 			physical: HashMap::new(),
 			coverage_desired: Vec::new(),
@@ -557,10 +652,15 @@ impl Recursor {
 	}
 
 	fn topology_create_one(&mut self, path: PathBuf) {
-		self.topology_create_one_with_removal(path, true);
+		self.topology_create_one_with_removal(path, Found::Created, true);
 	}
 
-	fn topology_create_one_with_removal(&mut self, path: PathBuf, queue_removal: bool) {
+	fn topology_create_one_with_removal(
+		&mut self,
+		path: PathBuf,
+		found: Found,
+		queue_removal: bool,
+	) {
 		self.clear_authoritative_prefix(&path);
 		let mut roots = self.candidate_roots(&path, false);
 		if queue_removal {
@@ -574,6 +674,7 @@ impl Recursor {
 			self.work.push_front(Work::Candidate {
 				root,
 				path: path.clone(),
+				found,
 				transient_retries: TRANSIENT_RETRIES,
 			});
 		}
@@ -625,7 +726,7 @@ impl Recursor {
 			self.topology_remove_one(path.clone());
 		}
 		for path in to {
-			self.topology_create_one_with_removal(path, false);
+			self.topology_create_one_with_removal(path, Found::Event, false);
 		}
 	}
 
@@ -798,6 +899,10 @@ impl Recursor {
 	}
 
 	fn begin_epoch(&mut self) {
+		// An unfinished walk may not have reached what changed since it began.
+		if !self.has_work() {
+			self.walk_began = filesystem_now();
+		}
 		self.epoch = self
 			.epoch
 			.checked_add(1)
@@ -841,6 +946,7 @@ impl Recursor {
 					.map(|(root, path)| Work::Candidate {
 						root,
 						path,
+						found: Found::Walk,
 						transient_retries: TRANSIENT_RETRIES,
 					}),
 			);
@@ -892,6 +998,7 @@ impl Recursor {
 			.extend(candidates.into_iter().map(|(root, path)| Work::Candidate {
 				root,
 				path,
+				found: Found::Walk,
 				transient_retries: TRANSIENT_RETRIES,
 			}));
 	}
@@ -1036,13 +1143,15 @@ impl Recursor {
 			Work::Candidate {
 				root,
 				path,
+				found,
 				transient_retries,
-			} => self.step_candidate(root, path, transient_retries, result),
+			} => self.step_candidate(root, path, found, transient_retries, result),
 			Work::Scan {
 				root,
 				path,
+				found,
 				transient_retries,
-			} => self.step_scan(root, path, transient_retries, result),
+			} => self.step_scan(root, path, found, transient_retries, result),
 			Work::Probe(path) => self.step_probe(path, result),
 		}
 	}
@@ -1956,6 +2065,7 @@ impl Recursor {
 					self.work.push_back(Work::Scan {
 						root,
 						path,
+						found: Found::Walk,
 						transient_retries: TRANSIENT_RETRIES,
 					});
 				}
@@ -1972,7 +2082,31 @@ impl Recursor {
 		}
 	}
 
-	fn retry_transient_candidate(&mut self, root: &Root, path: &Path, transient_retries: u8) {
+	/// Records the creation or change of what a walk found, which may have no native event.
+	fn record_change(&self, path: &Path, found: Found, kind: CreateKind, result: &mut StepResult) {
+		// Other strategies have one watch for a whole tree, which misses nothing in it.
+		if self.strategy != RecursionStrategy::PerDirectory {
+			return;
+		}
+		let change = match found {
+			Found::Created | Found::Event => None,
+			Found::InNewDirectory => Some(EventKind::Create(kind)),
+			// A directory changes with its entries, which are reported themselves.
+			Found::Walk if kind == CreateKind::Folder => None,
+			Found::Walk => self.scanner.change_since(path, self.walk_began),
+		};
+		result
+			.changes
+			.extend(change.map(|change| (path.to_owned(), change)));
+	}
+
+	fn retry_transient_candidate(
+		&mut self,
+		root: &Root,
+		path: &Path,
+		found: Found,
+		transient_retries: u8,
+	) {
 		self.retry_candidates
 			.remove(&(root.clone(), path.to_owned()));
 		self.carry_forward(root, path);
@@ -1980,6 +2114,7 @@ impl Recursor {
 			self.work.push_back(Work::Candidate {
 				root: root.clone(),
 				path: path.to_owned(),
+				found,
 				transient_retries: transient_retries - 1,
 			});
 		}
@@ -1989,6 +2124,7 @@ impl Recursor {
 		&mut self,
 		root: Root,
 		path: PathBuf,
+		found: Found,
 		transient_retries: u8,
 		result: &mut StepResult,
 	) {
@@ -2020,12 +2156,13 @@ impl Recursor {
 			}
 			Err(error) => {
 				result.errors.push(self.scan_error(path.clone(), error));
-				self.retry_transient_candidate(&root, &path, transient_retries);
+				self.retry_transient_candidate(&root, &path, found, transient_retries);
 				return;
 			}
 		};
 		let EntryKind::Directory(identity) = classification else {
 			self.record_initial_path(&path, result);
+			self.record_change(&path, found, CreateKind::File, result);
 			self.retry_candidates.remove(&(root.clone(), path.clone()));
 			self.queue_remove_owner_prefix(&root, &path);
 			return;
@@ -2045,12 +2182,13 @@ impl Recursor {
 			}
 			Err(error) => {
 				result.errors.push(error);
-				self.retry_transient_candidate(&root, &path, transient_retries);
+				self.retry_transient_candidate(&root, &path, found, transient_retries);
 				return;
 			}
 		}
 
 		self.record_initial_path(&path, result);
+		self.record_change(&path, found, CreateKind::Folder, result);
 		if !root.recursive {
 			self.retry_candidates.remove(&(root, path));
 			return;
@@ -2070,6 +2208,7 @@ impl Recursor {
 					self.work.push_back(Work::Scan {
 						root,
 						path,
+						found,
 						transient_retries: TRANSIENT_RETRIES,
 					});
 				}
@@ -2084,12 +2223,19 @@ impl Recursor {
 		}
 	}
 
-	fn retry_transient_scan(&mut self, root: &Root, path: &Path, transient_retries: u8) {
+	fn retry_transient_scan(
+		&mut self,
+		root: &Root,
+		path: &Path,
+		found: Found,
+		transient_retries: u8,
+	) {
 		self.carry_forward(root, path);
 		if transient_retries > 0 {
 			self.work.push_back(Work::Scan {
 				root: root.clone(),
 				path: path.to_owned(),
+				found,
 				transient_retries: transient_retries - 1,
 			});
 		}
@@ -2099,6 +2245,7 @@ impl Recursor {
 		&mut self,
 		root: Root,
 		path: PathBuf,
+		found: Found,
 		transient_retries: u8,
 		result: &mut StepResult,
 	) {
@@ -2128,6 +2275,7 @@ impl Recursor {
 					work.push_back(Work::Candidate {
 						root: root.clone(),
 						path: entry_path,
+						found: found.entries(),
 						transient_retries: TRANSIENT_RETRIES,
 					});
 				}
@@ -2147,7 +2295,7 @@ impl Recursor {
 		match scan_result {
 			Ok(()) => {
 				if entry_failed {
-					self.retry_transient_scan(&root, &path, transient_retries);
+					self.retry_transient_scan(&root, &path, found, transient_retries);
 				}
 			}
 			Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -2161,7 +2309,7 @@ impl Recursor {
 			Err(error) => {
 				result.errors.push(self.scan_error(path.clone(), error));
 				self.retry_candidates.remove(&(root.clone(), path.clone()));
-				self.retry_transient_scan(&root, &path, transient_retries);
+				self.retry_transient_scan(&root, &path, found, transient_retries);
 			}
 		}
 	}
@@ -2178,6 +2326,7 @@ impl Recursor {
 					self.work.push_back(Work::Candidate {
 						root,
 						path: path.clone(),
+						found: Found::Event,
 						transient_retries: TRANSIENT_RETRIES,
 					});
 				}
@@ -2672,7 +2821,7 @@ mod tests {
 		time::{Duration, Instant},
 	};
 
-	use notify::{ErrorKind, EventKind};
+	use notify::ErrorKind;
 	use watchexec_events::{Event, Priority};
 
 	use super::*;
@@ -2779,6 +2928,7 @@ mod tests {
 
 	#[derive(Default)]
 	struct FakeScannerState {
+		changes: HashMap<PathBuf, EventKind>,
 		directories: HashMap<PathBuf, PathBuf>,
 		entries: HashMap<PathBuf, Vec<PathBuf>>,
 		not_found: HashSet<PathBuf>,
@@ -2793,6 +2943,10 @@ mod tests {
 	struct FakeScanner(Arc<Mutex<FakeScannerState>>);
 
 	impl Scanner for FakeScanner {
+		fn change_since(&self, path: &Path, _since: SystemTime) -> Option<EventKind> {
+			self.0.lock().unwrap().changes.get(path).copied()
+		}
+
 		fn classify(&self, path: &Path, follow_symlinks: bool) -> io::Result<EntryKind> {
 			let mut state = self.0.lock().unwrap();
 			state.operations.push(Operation::Classify(path.to_owned()));
@@ -2981,6 +3135,100 @@ mod tests {
 			errors.extend(step.errors);
 		}
 		panic!("recursor did not settle");
+	}
+
+	fn drain_changes(recursor: &mut Recursor) -> Vec<(PathBuf, EventKind)> {
+		let mut changes = Vec::new();
+		while recursor.has_work() {
+			changes.extend(recursor.step().changes);
+		}
+		changes.sort_by(|(left, _), (right, _)| left.cmp(right));
+		changes
+	}
+
+	#[test]
+	fn changes_that_may_have_no_native_event_are_reported() {
+		let created = EventKind::Create(CreateKind::File);
+		let written = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+		let (mut recursor, _backend, scanner) = fixture();
+		for path in ["/root", "/root/sub"] {
+			directory(&scanner, path);
+		}
+		entries(&scanner, "/root", &["/root/sub", "/root/same"]);
+		entries(&scanner, "/root/sub", &["/root/sub/written"]);
+		scanner
+			.lock()
+			.unwrap()
+			.changes
+			.insert("/root/sub/written".into(), written);
+		recursor.reconcile(&[WatchedPath::recursive("/root")], filter([]));
+		assert_eq!(
+			drain_changes(&mut recursor),
+			[("/root/sub/written".into(), written)]
+		);
+
+		// Creation events report `/root/new` and `/root/file`, but maybe nothing below `/root/new`.
+		for path in ["/root/new", "/root/new/sub"] {
+			directory(&scanner, path);
+		}
+		entries(&scanner, "/root/new", &["/root/new/sub"]);
+		entries(&scanner, "/root/new/sub", &["/root/new/sub/file"]);
+		recursor.topology_create("/root/new".into());
+		recursor.topology_create("/root/file".into());
+		assert_eq!(
+			drain_changes(&mut recursor),
+			[
+				(
+					"/root/new/sub".into(),
+					EventKind::Create(CreateKind::Folder)
+				),
+				("/root/new/sub/file".into(), created),
+			]
+		);
+
+		// What's in a directory which is renamed isn't new.
+		for path in ["/root/moved", "/root/moved/sub"] {
+			directory(&scanner, path);
+		}
+		entries(&scanner, "/root/moved", &["/root/moved/sub"]);
+		entries(&scanner, "/root/moved/sub", &["/root/moved/sub/file"]);
+		recursor.topology_rename("/root/new".into(), "/root/moved".into());
+		assert_eq!(drain_changes(&mut recursor), []);
+	}
+
+	#[test]
+	fn a_change_is_told_apart_by_what_is_recent() {
+		let directory = tempfile::tempdir().unwrap();
+		let path = directory.path().join("file");
+		let change = |since| FsScanner.change_since(&path, since);
+		let tick = || std::thread::sleep(Duration::from_millis(50));
+
+		let before = filesystem_now();
+		fs::write(&path, "created").unwrap();
+		assert!(matches!(
+			change(before),
+			Some(EventKind::Create(_) | EventKind::Modify(ModifyKind::Data(_)))
+		));
+		tick();
+		let before = filesystem_now();
+		assert_eq!(change(before), None);
+		fs::write(&path, "written").unwrap();
+		assert_eq!(
+			change(before),
+			Some(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+		);
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			tick();
+			let before = filesystem_now();
+			fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+			assert_eq!(
+				change(before),
+				Some(EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)))
+			);
+		}
 	}
 
 	#[test]
