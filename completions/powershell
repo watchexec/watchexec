@@ -41,6 +41,7 @@ Register-ArgumentCompleter -Native -CommandName 'watchexec' -ScriptBlock {
             [CompletionResult]::new('--debounce', '--debounce', [CompletionResultType]::ParameterName, 'Time to wait for new events before taking action')
             [CompletionResult]::new('--initial-events', '--initial-events', [CompletionResultType]::ParameterName, 'Include existing paths in the first event emission')
             [CompletionResult]::new('--poll', '--poll', [CompletionResultType]::ParameterName, 'Poll for filesystem changes')
+            [CompletionResult]::new('--rerun-after', '--rerun-after', [CompletionResultType]::ParameterName, 'Re-run the command if it hasn''t run for this long')
             [CompletionResult]::new('--emit-events-to', '--emit-events-to', [CompletionResultType]::ParameterName, 'Configure event emission')
             [CompletionResult]::new('-w', '-w', [CompletionResultType]::ParameterName, 'Watch a specific file or directory')
             [CompletionResult]::new('--watch', '--watch', [CompletionResultType]::ParameterName, 'Watch a specific file or directory')

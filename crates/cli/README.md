@@ -79,6 +79,10 @@ Run `make` when any file in `lib` or `src` changes:
 
     $ watchexec -w lib -w src make
 
+Run `make` when any file changes, and also if it hasn't run for five minutes:
+
+    $ watchexec --rerun-after 5min make
+
 Run `bundle install` when the `Gemfile` changes:
 
     $ watchexec -w Gemfile bundle install

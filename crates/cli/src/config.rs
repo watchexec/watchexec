@@ -30,7 +30,7 @@ use watchexec::{
 	sources::fs::Watcher,
 	Config, ErrorHook, Id,
 };
-use watchexec_events::{Event, KeyCode, Keyboard, Priority, ProcessEnd, Tag};
+use watchexec_events::{Event, KeyCode, Keyboard, Priority, ProcessEnd, Source, Tag};
 use watchexec_signals::Signal;
 
 #[cfg(windows)]
@@ -630,9 +630,13 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 					}
 				}
 
-				// only filesystem events below here (or empty synthetic events)
+				// only filesystem events below here (or empty synthetic events, or --rerun-after)
+				let is_timer = |event: &Event| event.tags.contains(&Tag::Source(Source::Time));
 				if action.paths().next().is_none()
-					&& !action.events.iter().any(watchexec_events::Event::is_empty)
+					&& !action
+						.events
+						.iter()
+						.any(|event| event.is_empty() || is_timer(event))
 				{
 					debug!("no filesystem or synthetic events, skip without doing more");
 					show_events();
@@ -645,6 +649,7 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 				}
 
 				show_events();
+				state.rerun_timer.cancel();
 
 				if let Some(delay) = delay_run {
 					trace!("delaying run by sleeping inside the job");
@@ -1688,7 +1693,10 @@ fn setup_process(
 		stderr.reset().ok();
 	}
 
+	state.rerun_timer.cancel();
+
 	let send_quit_event = Arc::new(AtomicBool::new(false));
+	let finished = Arc::new(AtomicBool::new(false));
 	tokio::spawn({
 		let send_quit_event = send_quit_event.clone();
 		let state_for_event = state.clone();
@@ -1711,8 +1719,11 @@ fn setup_process(
 
 			job.run({
 				let send_quit_event = send_quit_event.clone();
+				let finished = finished.clone();
 				move |context| {
 					if let Some(status) = end_of_process(context.current, outflags, timed_out) {
+						finished.store(true, Ordering::SeqCst);
+
 						// Store exit code in state
 						*state.exit_code.lock().unwrap() = ExitCode::from(
 							status
@@ -1742,6 +1753,11 @@ fn setup_process(
 					if let Err(e) = wx.send_event(Event::default(), Priority::Urgent).await {
 						error!("failed to send synthetic quit event: {e}");
 					}
+				}
+			} else if finished.load(Ordering::SeqCst) {
+				// If it isn't finished, it has been restarted, and the new run will do this.
+				if let Some(wx) = state_for_event.watchexec.get() {
+					state_for_event.rerun_timer.start(wx).await;
 				}
 			}
 		}

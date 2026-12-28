@@ -4,12 +4,16 @@ use std::{
 	path::PathBuf,
 	process::ExitCode,
 	sync::{Arc, Mutex, OnceLock},
+	time::Duration,
 };
+
+use tokio::{sync::watch, time::timeout};
+use tracing::{debug, error};
 
 use watchexec::Watchexec;
 use watchexec_events::{
 	filekind::{CreateKind, FileEventKind},
-	Event, Source, Tag,
+	Event, Priority, Source, Tag,
 };
 
 use miette::{IntoDiagnostic, Result};
@@ -37,6 +41,7 @@ pub async fn new(args: &Args) -> Result<State> {
 		exit_code: Mutex::new(ExitCode::SUCCESS),
 		watchexec: OnceLock::new(),
 		initial_paths: Mutex::new(None),
+		rerun_timer: RerunTimer::new(args.events.rerun_after.map(|span| span.0)),
 	}))
 }
 
@@ -49,6 +54,52 @@ pub struct InnerState {
 	/// Used to send synthetic events (e.g., to trigger immediate quit on error).
 	pub watchexec: OnceLock<Arc<Watchexec>>,
 	pub initial_paths: Mutex<Option<Vec<PathBuf>>>,
+	pub rerun_timer: RerunTimer,
+}
+
+/// The timer for `--rerun-after`.
+#[derive(Debug)]
+pub struct RerunTimer {
+	after: Option<Duration>,
+	cancel: watch::Sender<()>,
+}
+
+impl RerunTimer {
+	fn new(after: Option<Duration>) -> Self {
+		Self {
+			after,
+			cancel: watch::Sender::new(()),
+		}
+	}
+
+	/// Stop the timer, as the command is about to run or has just started.
+	pub fn cancel(&self) {
+		self.cancel.send_replace(());
+	}
+
+	/// Start the timer over, and ask for a run each time it elapses until it is cancelled.
+	///
+	/// A run cancels the timer, so this only asks more than once if the request was ignored, such as
+	/// when paused.
+	pub async fn start(&self, watchexec: &Watchexec) {
+		let Some(after) = self.after else {
+			return;
+		};
+
+		self.cancel();
+		let mut cancelled = self.cancel.subscribe();
+		while timeout(after, cancelled.changed()).await.is_err() {
+			debug!(?after, "command hasn't run for a while, asking for a run");
+			let event = Event {
+				tags: vec![Tag::Source(Source::Time)],
+				metadata: Default::default(),
+			};
+			if let Err(err) = watchexec.send_event(event, Priority::Urgent).await {
+				error!("failed to send timer event: {err}");
+				return;
+			}
+		}
+	}
 }
 
 impl InnerState {
@@ -89,6 +140,7 @@ mod initial_event_tests {
 			exit_code: Mutex::new(ExitCode::SUCCESS),
 			watchexec: OnceLock::new(),
 			initial_paths: Mutex::new(paths),
+			rerun_timer: RerunTimer::new(None),
 		}
 	}
 
