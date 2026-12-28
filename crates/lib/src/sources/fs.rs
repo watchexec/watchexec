@@ -26,7 +26,7 @@ use std::{
 	path::PathBuf,
 	sync::{
 		atomic::{AtomicU64, Ordering},
-		Arc, Mutex, MutexGuard,
+		Arc, Mutex,
 	},
 	time::Duration,
 };
@@ -175,22 +175,21 @@ struct OrdinaryMessage {
 	event: notify::Event,
 }
 
-/// The events which arrive while the ordinary channel is full.
+/// How many events the worker takes from the callback before it does something else.
+const MAX_RECEIVED_AT_ONCE: usize = 1024;
+
+/// The events which arrived but haven't been handled yet.
 ///
 /// Only the latest event of each kind is kept for each set of paths, so the size is limited by how
 /// many paths change and not by how often they do.
 #[derive(Default)]
-struct Overflow {
+struct Backlog {
 	next: u64,
 	messages: BTreeMap<u64, OrdinaryMessage>,
 	latest: HashMap<(EventKind, Vec<PathBuf>), u64>,
 }
 
-impl Overflow {
-	fn is_empty(&self) -> bool {
-		self.messages.is_empty()
-	}
-
+impl Backlog {
 	fn push(&mut self, message: OrdinaryMessage) {
 		let key = (message.event.kind, message.event.paths.clone());
 		if let Some(superseded) = self.latest.insert(key, self.next) {
@@ -218,8 +217,6 @@ struct CallbackFence {
 	generation: AtomicU64,
 	topology_enqueued: AtomicU64,
 	serial: Mutex<()>,
-	/// Ordinary events which didn't fit in the channel, to be handled once it's empty.
-	overflow: Mutex<Overflow>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,19 +224,11 @@ struct PendingReady {
 	topology_fence: Option<u64>,
 }
 
-impl CallbackFence {
-	fn overflow(&self) -> MutexGuard<'_, Overflow> {
-		self.overflow
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-	}
-}
-
 fn dispatch_callback_event(
 	generation: u64,
 	watcher: Watcher,
 	control: &mpsc::UnboundedSender<ControlMessage>,
-	ordinary: &mpsc::Sender<OrdinaryMessage>,
+	ordinary: &mpsc::UnboundedSender<OrdinaryMessage>,
 	callback_fence: &CallbackFence,
 	event: Result<notify::Event, notify::Error>,
 ) {
@@ -281,24 +270,13 @@ fn dispatch_callback_event(
 				}
 				sequence
 			};
-			let message = OrdinaryMessage {
+			// Only queue the event. The kernel's queue overflows if the callback is slow, which
+			// loses events, so the worker does everything else.
+			let _ = ordinary.send(OrdinaryMessage {
 				generation,
 				topology_sequence,
 				event,
-			};
-			let mut overflow = callback_fence.overflow();
-			if !overflow.is_empty() {
-				// Stay behind the events which are already there.
-				overflow.push(message);
-				return;
-			}
-			match ordinary.try_send(message) {
-				Err(mpsc::error::TrySendError::Full(message)) => {
-					debug!("filesystem callback event lane is full; using the overflow");
-					overflow.push(message);
-				}
-				Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-			}
+			});
 		}
 		Err(error) => {
 			let _ = control.send(ControlMessage::Error { watcher, error });
@@ -319,7 +297,7 @@ struct WorkerState {
 	generation: u64,
 	cwd: PathBuf,
 	control: mpsc::UnboundedSender<ControlMessage>,
-	ordinary: mpsc::Sender<OrdinaryMessage>,
+	ordinary: mpsc::UnboundedSender<OrdinaryMessage>,
 	callback_fence: Arc<CallbackFence>,
 	events: priority::Sender<Event, Priority>,
 	/// The next event to send, if the events channel was full.
@@ -334,7 +312,7 @@ impl WorkerState {
 	fn new(
 		cwd: PathBuf,
 		control: mpsc::UnboundedSender<ControlMessage>,
-		ordinary: mpsc::Sender<OrdinaryMessage>,
+		ordinary: mpsc::UnboundedSender<OrdinaryMessage>,
 		callback_fence: Arc<CallbackFence>,
 		events: priority::Sender<Event, Priority>,
 	) -> Self {
@@ -727,7 +705,7 @@ pub async fn worker(
 		err,
 	})?;
 	let (control_tx, control_rx) = mpsc::unbounded_channel();
-	let (ordinary_tx, ordinary_rx) = mpsc::channel(config.event_channel_size.max(1));
+	let (ordinary_tx, ordinary_rx) = mpsc::unbounded_channel();
 	let callback_fence = Arc::new(CallbackFence::default());
 	let state = WorkerState::new(cwd, control_tx, ordinary_tx, callback_fence, events);
 	run_worker(config, errors, state, control_rx, ordinary_rx).await
@@ -738,7 +716,7 @@ async fn run_worker(
 	errors: mpsc::Sender<RuntimeError>,
 	mut state: WorkerState,
 	mut control_rx: mpsc::UnboundedReceiver<ControlMessage>,
-	mut ordinary_rx: mpsc::Receiver<OrdinaryMessage>,
+	mut ordinary_rx: mpsc::UnboundedReceiver<OrdinaryMessage>,
 ) -> Result<(), CriticalError> {
 	state.initial_paths = config
 		.initial_paths_handler
@@ -746,6 +724,7 @@ async fn run_worker(
 		.map(|_| Default::default());
 	let mut config_watch = config.watch();
 	let mut runtime_errors = VecDeque::new();
+	let mut backlog = Backlog::default();
 	let mut pending_ordinary = None;
 
 	let revision = config_watch.next().await;
@@ -822,6 +801,14 @@ async fn run_worker(
 			}
 		}
 
+		// Take events from the channel even when they can't be handled yet, to merge repeated ones.
+		for _ in 0..MAX_RECEIVED_AT_ONCE {
+			match ordinary_rx.try_recv() {
+				Ok(message) => backlog.push(message),
+				Err(_) => break,
+			}
+		}
+
 		if let Some(event) = state.undelivered.take() {
 			match try_deliver(event, &state.events) {
 				Ok(None) => progressed = true,
@@ -840,10 +827,7 @@ async fn run_worker(
 				}
 			}
 			if pending_ordinary.is_none() {
-				// Later events also go to the overflow until it's empty, so while it's locked, the
-				// channel only has events which are older than those in it.
-				let mut overflow = state.callback_fence.overflow();
-				pending_ordinary = ordinary_rx.try_recv().ok().or_else(|| overflow.pop());
+				pending_ordinary = backlog.pop();
 				progressed |= pending_ordinary.is_some();
 			}
 		}
@@ -881,8 +865,8 @@ async fn run_worker(
 					runtime_errors.push_back(error);
 				}
 			}
-			Some(message) = ordinary_rx.recv(), if pending_ordinary.is_none() && state.pending_ready.is_none() => {
-				pending_ordinary = Some(message);
+			Some(message) = ordinary_rx.recv() => {
+				backlog.push(message);
 			}
 			permit = errors.reserve(), if !runtime_errors.is_empty() => {
 				if let Ok(permit) = permit {
@@ -1056,8 +1040,8 @@ async fn deliver(
 mod tests {
 	use super::{
 		dispatch_callback_event, process_event, recursion_strategy, run_worker,
-		strategy_requires_recreation, topology_messages, worker, CallbackFence, ControlMessage,
-		OrdinaryMessage, Overflow, RecursionStrategy, Topology, Watcher, WorkerState,
+		strategy_requires_recreation, topology_messages, worker, Backlog, CallbackFence,
+		ControlMessage, OrdinaryMessage, RecursionStrategy, Topology, Watcher, WorkerState,
 	};
 	use crate::{
 		error::{FsWatcherError, RuntimeError},
@@ -1190,28 +1174,28 @@ mod tests {
 	}
 
 	#[test]
-	fn overflow_keeps_the_latest_event_of_each_kind_for_each_path() {
+	fn backlog_keeps_the_latest_event_of_each_kind_for_each_path() {
 		let create = EventKind::Create(notify::event::CreateKind::File);
 		let remove = EventKind::Remove(RemoveKind::File);
-		let mut overflow = Overflow::default();
+		let mut backlog = Backlog::default();
 		for (generation, kind, path) in [
 			(1, create, "a"),
 			(2, remove, "a"),
 			(3, create, "b"),
 			(4, create, "a"),
 		] {
-			overflow.push(OrdinaryMessage {
+			backlog.push(OrdinaryMessage {
 				generation,
 				topology_sequence: 0,
 				event: notify::Event::new(kind).add_path(path.into()),
 			});
 		}
-		let kept: Vec<_> = std::iter::from_fn(|| overflow.pop())
+		let kept: Vec<_> = std::iter::from_fn(|| backlog.pop())
 			.map(|message| message.generation)
 			.collect();
 		// `a` was created last, so its creation must stay after its removal.
 		assert_eq!(kept, [2, 3, 4]);
-		assert!(overflow.latest.is_empty());
+		assert!(backlog.latest.is_empty());
 	}
 
 	#[test]
@@ -1256,9 +1240,9 @@ mod tests {
 	}
 
 	#[test]
-	fn topology_lane_remains_lossless_when_ordinary_lane_is_full() {
+	fn callback_sends_to_both_lanes_without_waiting() {
 		let (control, mut control_rx) = mpsc::unbounded_channel();
-		let (ordinary, mut ordinary_rx) = mpsc::channel(1);
+		let (ordinary, mut ordinary_rx) = mpsc::unbounded_channel();
 		let fence = CallbackFence::default();
 		fence.generation.store(1, Ordering::Release);
 
@@ -1285,10 +1269,7 @@ mod tests {
 		);
 
 		assert!(ordinary_rx.try_recv().is_ok());
-		assert!(matches!(
-			ordinary_rx.try_recv(),
-			Err(mpsc::error::TryRecvError::Empty)
-		));
+		assert!(ordinary_rx.try_recv().is_ok());
 		assert!(matches!(
 			control_rx.try_recv(),
 			Ok(ControlMessage::Topology {
@@ -1302,7 +1283,7 @@ mod tests {
 	#[test]
 	fn callback_rejects_obsolete_generation_before_enqueue() {
 		let (control, mut control_rx) = mpsc::unbounded_channel();
-		let (ordinary, mut ordinary_rx) = mpsc::channel(1);
+		let (ordinary, mut ordinary_rx) = mpsc::unbounded_channel();
 		let fence = CallbackFence::default();
 		fence.generation.store(2, Ordering::Release);
 
@@ -1331,7 +1312,7 @@ mod tests {
 	#[test]
 	fn accepted_callback_error_survives_reconfiguration_race() {
 		let (control, mut control_rx) = mpsc::unbounded_channel();
-		let (ordinary, _ordinary_rx) = mpsc::channel(1);
+		let (ordinary, _ordinary_rx) = mpsc::unbounded_channel();
 		let (events, _event_rx) = priority::bounded(1);
 		let callback_fence = Arc::new(CallbackFence::default());
 		callback_fence.generation.store(1, Ordering::Release);
@@ -1368,7 +1349,7 @@ mod tests {
 	#[test]
 	fn readiness_captures_topology_only_at_first_quiescence() {
 		let (control, _control_rx) = mpsc::unbounded_channel();
-		let (ordinary, _ordinary_rx) = mpsc::channel(1);
+		let (ordinary, _ordinary_rx) = mpsc::unbounded_channel();
 		let (events, _event_rx) = priority::bounded(1);
 		let callback_fence = Arc::new(CallbackFence::default());
 		callback_fence.topology_enqueued.store(3, Ordering::Release);
@@ -1391,7 +1372,7 @@ mod tests {
 	#[test]
 	fn readiness_fence_waits_for_callback_holding_enqueue_gate() {
 		let (control, _control_rx) = mpsc::unbounded_channel();
-		let (ordinary, _ordinary_rx) = mpsc::channel(1);
+		let (ordinary, _ordinary_rx) = mpsc::unbounded_channel();
 		let (events, _event_rx) = priority::bounded(1);
 		let callback_fence = Arc::new(CallbackFence::default());
 		let mut state = WorkerState::new(
@@ -1445,7 +1426,7 @@ mod tests {
 	#[test]
 	fn obsolete_generation_does_not_emit_ordinary_event() {
 		let (control, _control_rx) = mpsc::unbounded_channel();
-		let (ordinary, _ordinary_rx) = mpsc::channel(4);
+		let (ordinary, _ordinary_rx) = mpsc::unbounded_channel();
 		let (events, event_rx) = priority::bounded(4);
 		let mut state = WorkerState::new(
 			PathBuf::from("/work"),
@@ -1475,7 +1456,7 @@ mod tests {
 	#[test]
 	fn internally_rebuilt_generation_emits_accepted_ordinary_event() {
 		let (control, _control_rx) = mpsc::unbounded_channel();
-		let (ordinary, _ordinary_rx) = mpsc::channel(4);
+		let (ordinary, _ordinary_rx) = mpsc::unbounded_channel();
 		let (events, event_rx) = priority::bounded(4);
 		let mut state = WorkerState::new(
 			PathBuf::from("/work"),
@@ -1504,7 +1485,7 @@ mod tests {
 	#[test]
 	fn current_generation_closed_event_error_remains_reliable() {
 		let (control, _control_rx) = mpsc::unbounded_channel();
-		let (ordinary, _ordinary_rx) = mpsc::channel(4);
+		let (ordinary, _ordinary_rx) = mpsc::unbounded_channel();
 		let (events, event_rx) = priority::bounded(4);
 		drop(event_rx);
 		let mut state = WorkerState::new(
@@ -1567,14 +1548,13 @@ mod tests {
 				config.pathset([directory.path()]);
 				let config = Arc::new(config);
 				let (control, control_rx) = mpsc::unbounded_channel();
-				let (ordinary, ordinary_rx) = mpsc::channel(16);
+				let (ordinary, ordinary_rx) = mpsc::unbounded_channel();
 				ordinary
 					.send(OrdinaryMessage {
 						generation: 1,
 						topology_sequence: 0,
 						event: notify::Event::new(EventKind::Any).add_path(existing.clone()),
 					})
-					.await
 					.unwrap();
 				let state = WorkerState::new(
 					std::env::current_dir().unwrap(),
