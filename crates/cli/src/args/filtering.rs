@@ -489,6 +489,7 @@ impl FilteringArgs {
 					.await
 					.into_diagnostic()?
 			};
+			refuse_device(&path).await?;
 			paths.insert(if recursive {
 				WatchedPath::recursive(path)
 			} else {
@@ -526,6 +527,38 @@ impl FilteringArgs {
 	}
 }
 
+/// Refuses to watch a device by name.
+///
+/// What a device does isn't reported as file events, only what programs do to its file, which isn't
+/// useful, and can reveal what other people are doing. Some systems no longer report even that.
+#[cfg(unix)]
+async fn refuse_device(path: &Path) -> Result<()> {
+	use std::os::unix::fs::FileTypeExt;
+
+	// This means "watch nothing", see `--watch`.
+	if path == Path::new("/dev/null") {
+		return Ok(());
+	}
+	// Anything wrong with the path is reported when it's watched.
+	let Ok(metadata) = tokio::fs::metadata(path).await else {
+		return Ok(());
+	};
+	let kind = metadata.file_type();
+	if kind.is_char_device() || kind.is_block_device() {
+		return Err(miette::miette!(
+			help = "to react to a device appearing or going away, watch the directory it's in, with --watch-non-recursive and --filter",
+			"cannot watch {path:?}, as it is a device"
+		));
+	}
+	Ok(())
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unused_async)]
+async fn refuse_device(_path: &Path) -> Result<()> {
+	Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum FsEvent {
 	Access,
@@ -540,6 +573,15 @@ pub enum FsEvent {
 mod tests {
 	use super::*;
 	use crate::args::Args;
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn devices_are_refused_except_the_one_for_watching_nothing() {
+		assert!(refuse_device(Path::new("/dev/zero")).await.is_err());
+		assert!(refuse_device(Path::new("/dev/null")).await.is_ok());
+		assert!(refuse_device(Path::new("/dev")).await.is_ok());
+		assert!(refuse_device(Path::new("/does-not-exist")).await.is_ok());
+	}
 
 	/// The origin is an ancestor of the workdir here, so the two resolutions differ.
 	#[tokio::test]
