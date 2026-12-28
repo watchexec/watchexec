@@ -634,6 +634,52 @@ async fn removing_overlapping_parent_root_keeps_explicit_child_root_active() {
 	}
 }
 
+// Polling is left out, as it can't see a change that it hasn't scanned before the pathset changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_just_before_a_pathset_change_is_reported_for_a_root_that_stays() {
+	for case in managed_watcher_cases()
+		.into_iter()
+		.filter(|case| case.watcher == Watcher::Native)
+	{
+		let temp = make_tempdir(case, "pathset-change");
+		let stays = temp.path().join("stays");
+		let other = temp.path().join("other");
+		create_dir(&stays);
+		create_dir(&other);
+		let files: Vec<_> = (0..20)
+			.map(|index| stays.join(format!("file-{index}")))
+			.collect();
+		for file in &files {
+			write_file(file, "initial");
+		}
+		let mut harness =
+			FsHarness::start(case, vec![WatchedPath::recursive(&stays)], true, ()).await;
+
+		for (index, file) in files.iter().enumerate() {
+			std::fs::remove_file(file)
+				.unwrap_or_else(|error| panic!("failed to remove {}: {error}", file.display()));
+			// Alternate between adding and removing the other root.
+			let mut paths = vec![WatchedPath::recursive(&stays)];
+			if index % 2 == 0 {
+				paths.push(WatchedPath::recursive(&other));
+			}
+			harness.path_aliases = watch_path_aliases(&paths);
+			harness.config.pathset(paths);
+			harness
+				.wait_ready("pathset replacement after a change")
+				.await;
+			harness
+				.wait_for_any_path_matching(
+					std::slice::from_ref(file),
+					event_is_remove,
+					"removing a file just before changing the pathset",
+				)
+				.await;
+		}
+		harness.shutdown().await;
+	}
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_root_is_reacquired_after_delete_and_recreate() {
 	for case in managed_watcher_cases() {

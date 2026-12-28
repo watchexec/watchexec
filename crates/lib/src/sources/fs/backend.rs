@@ -17,6 +17,28 @@ pub(super) trait Backend: Send {
 	fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()>;
 	fn unwatch(&mut self, path: &Path) -> notify::Result<()>;
 
+	/// Remove and add registrations together.
+	///
+	/// Registrations in neither list are left alone, and the backend must not lose their events.
+	/// `FSEvents` cannot change a running stream, so Notify replaces the stream once per batch and
+	/// resumes it from where the previous one stopped.
+	fn update_batch(
+		&mut self,
+		unwatches: &[PathBuf],
+		watches: &[(PathBuf, RecursiveMode)],
+	) -> BatchWatchResult {
+		let mut errors = Vec::new();
+		for path in unwatches {
+			if let Err(error) = self.unwatch(path) {
+				errors.push((path.clone(), error));
+			}
+		}
+		let mut result = self.watch_batch(watches);
+		errors.append(&mut result.errors);
+		result.errors = errors;
+		result
+	}
+
 	fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
 		let mut errors = Vec::new();
 		for (path, mode) in watches {
@@ -57,14 +79,27 @@ where
 		notify::Watcher::unwatch(self, path)
 	}
 
+	fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
+		self.update_batch(&[], watches)
+	}
+
 	#[allow(
 		clippy::result_large_err,
 		reason = "the error type is notify's UpdatePathsError"
 	)]
-	fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
-		let ops = watches
+	fn update_batch(
+		&mut self,
+		unwatches: &[PathBuf],
+		watches: &[(PathBuf, RecursiveMode)],
+	) -> BatchWatchResult {
+		let ops = unwatches
 			.iter()
-			.map(|(path, mode)| PathOp::Watch(path.clone(), WatchPathConfig::new(*mode)))
+			.map(|path| PathOp::Unwatch(path.clone()))
+			.chain(
+				watches
+					.iter()
+					.map(|(path, mode)| PathOp::Watch(path.clone(), WatchPathConfig::new(*mode))),
+			)
 			.collect();
 		apply_batch(ops, |ops| notify::Watcher::update_paths(self, ops))
 	}
