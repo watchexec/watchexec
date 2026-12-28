@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+- Fix: ignore path events without a file event kind when reporting environment variables.
+- Fix: keep the `FSEvents` watcher when the pathset changes, preserving pending events on roots which stay watched ([#1185](https://github.com/watchexec/watchexec/issues/1185))
 ## v8.5.0 (2026-12-09)
 - Add `Config::on_initial_paths` to collect existing paths once, before the first filesystem readiness notification, using the watcher setup traversal.
 - Fix: keep stdin in raw mode until the keyboard reader leaves `read`, so shutdown does not hang on macOS ([#1152](https://github.com/watchexec/watchexec/issues/1152))

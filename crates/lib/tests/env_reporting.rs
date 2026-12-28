@@ -299,6 +299,36 @@ fn mixed_non_paths_events() {
 	);
 }
 
+fn kindless_event(path: &str) -> Event {
+	Event {
+		tags: vec![Tag::Path {
+			path: ospath(path).into(),
+			file_type: None,
+		}],
+		metadata: Default::default(),
+	}
+}
+
+#[test]
+fn kindless_paths_only() {
+	let events = vec![kindless_event("other/b.txt")];
+	assert_eq!(summarise_events_to_env(&events), HashMap::new());
+}
+
+#[test]
+fn kindless_paths_mixed_with_created() {
+	let events = vec![
+		event("work/a.txt", FileEventKind::Create(CreateKind::File)),
+		kindless_event("other/b.txt"),
+	];
+	let expected = HashMap::from([
+		("CREATED", OsString::from("a.txt")),
+		("COMMON", ospath("work")),
+	]);
+	assert_eq!(summarise_events_to_env(&events[..1]), expected);
+	assert_eq!(summarise_events_to_env(&events), expected);
+}
+
 #[test]
 fn only_non_paths_events() {
 	let events = vec![

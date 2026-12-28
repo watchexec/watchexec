@@ -185,7 +185,7 @@ pub struct CommandArgs {
 		long,
 		help_heading = OPTSET_COMMAND,
 		value_name = "SIGNAL",
-		display_order = 191,
+		display_order = 192,
 	)]
 	pub stop_signal: Option<Signal>,
 
@@ -208,7 +208,7 @@ pub struct CommandArgs {
 		default_value = "10s",
 		hide_default_value = true,
 		value_name = "TIMEOUT",
-		display_order = 192,
+		display_order = 193,
 	)]
 	pub stop_timeout: TimeSpan,
 
@@ -224,7 +224,7 @@ pub struct CommandArgs {
 		long,
 		help_heading = OPTSET_COMMAND,
 		value_name = "TIMEOUT",
-		display_order = 193,
+		display_order = 200,
 	)]
 	pub timeout: Option<TimeSpan>,
 
@@ -282,7 +282,7 @@ pub struct CommandArgs {
 		help_heading = OPTSET_COMMAND,
 		value_name = "PORT",
 		value_parser = SocketSpecValueParser,
-		display_order = 60,
+		display_order = 191,
 	)]
 	pub socket: Vec<SocketSpec>,
 
