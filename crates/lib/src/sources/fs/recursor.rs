@@ -1,7 +1,8 @@
 use std::{
 	cmp::Reverse,
-	collections::{HashMap, HashSet, VecDeque},
+	collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
 	fs, io,
+	ops::Bound,
 	path::{Path, PathBuf},
 	sync::Arc,
 };
@@ -76,6 +77,11 @@ impl Scanner for FsScanner {
 }
 
 type Root = WatchedPath;
+
+/// The range which starts with `path`, and has everything below it next.
+fn from(path: &Path) -> (Bound<&Path>, Bound<&Path>) {
+	(Bound::Included(path), Bound::Unbounded)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Identity {
@@ -234,7 +240,8 @@ pub(super) struct Recursor {
 	filter: Arc<dyn Filterer>,
 	roots: HashSet<Root>,
 	epoch: u64,
-	logical: HashMap<PathBuf, LogicalWatch>,
+	/// Ordered, so that what is below a path is found without looking at every watch.
+	logical: BTreeMap<PathBuf, LogicalWatch>,
 	physical: HashMap<Identity, PhysicalWatch>,
 	coverage_desired: Vec<CoverageWatch>,
 	coverage_installed: Vec<CoverageWatch>,
@@ -259,7 +266,7 @@ pub(super) struct Recursor {
 	addition_failures: HashMap<PathBuf, u8>,
 	retry_candidates: HashSet<(Root, PathBuf)>,
 	retry_roots: HashSet<Root>,
-	removed_prefixes: HashSet<PathBuf>,
+	removed_prefixes: BTreeSet<PathBuf>,
 	refresh_tombstones: bool,
 }
 
@@ -285,7 +292,7 @@ impl Recursor {
 			filter,
 			roots: HashSet::new(),
 			epoch: 0,
-			logical: HashMap::new(),
+			logical: BTreeMap::new(),
 			physical: HashMap::new(),
 			coverage_desired: Vec::new(),
 			coverage_installed: Vec::new(),
@@ -316,7 +323,7 @@ impl Recursor {
 			addition_failures: HashMap::new(),
 			retry_candidates: HashSet::new(),
 			retry_roots: HashSet::new(),
-			removed_prefixes: HashSet::new(),
+			removed_prefixes: BTreeSet::new(),
 			refresh_tombstones: false,
 		}
 	}
@@ -441,12 +448,7 @@ impl Recursor {
 				.logicals
 				.iter()
 				.filter(|path| !self.rebuild_exclusions.contains(*path))
-				.filter(|path| {
-					!self
-						.removed_prefixes
-						.iter()
-						.any(|prefix| path.starts_with(prefix))
-				})
+				.filter(|path| !self.is_removed(&path))
 				.filter_map(|path| logical.remove(path).map(|watch| (path.clone(), watch)))
 				.collect();
 			if logicals.is_empty() {
@@ -678,9 +680,25 @@ impl Recursor {
 		projected
 	}
 
+	/// Whether `path` or a directory above it was removed.
+	fn is_removed(&self, path: &Path) -> bool {
+		path.ancestors()
+			.any(|ancestor| self.removed_prefixes.contains(ancestor))
+	}
+
 	fn clear_authoritative_prefix(&mut self, path: &Path) {
-		self.removed_prefixes
-			.retain(|prefix| !prefix.starts_with(path) && !path.starts_with(prefix));
+		let cleared: Vec<_> = self
+			.removed_prefixes
+			.range::<Path, _>(from(path))
+			.take_while(|prefix| prefix.starts_with(path))
+			.cloned()
+			.collect();
+		for prefix in cleared {
+			self.removed_prefixes.remove(&prefix);
+		}
+		for prefix in path.ancestors() {
+			self.removed_prefixes.remove(prefix);
+		}
 		self.skipped_additions
 			.retain(|candidate| !candidate.starts_with(path));
 		self.addition_failures
@@ -989,13 +1007,7 @@ impl Recursor {
 	) -> Option<PathBuf> {
 		let mut representative = None;
 		replay.logicals.retain(|(path, _)| {
-			if path == failed
-				|| self.skipped_additions.contains(path)
-				|| self
-					.removed_prefixes
-					.iter()
-					.any(|prefix| path.starts_with(prefix))
-			{
+			if path == failed || self.skipped_additions.contains(path) || self.is_removed(&path) {
 				return false;
 			}
 
@@ -1493,10 +1505,7 @@ impl Recursor {
 			return;
 		}
 
-		let tombstoned = self
-			.removed_prefixes
-			.iter()
-			.any(|prefix| root.path.starts_with(prefix));
+		let tombstoned = self.is_removed(&root.path);
 		if !tombstoned {
 			match self.classify_explicit_root(&root.path) {
 				Ok(ExplicitRootState::Entry(entry)) => {
@@ -1842,10 +1851,7 @@ impl Recursor {
 			return;
 		}
 
-		let tombstoned = self
-			.removed_prefixes
-			.iter()
-			.any(|prefix| root.path.starts_with(prefix));
+		let tombstoned = self.is_removed(&root.path);
 		if tombstoned {
 			self.queue_remove_prefix(&root.path);
 			self.work.push_front(Work::Guard(root));
@@ -1997,11 +2003,7 @@ impl Recursor {
 			return;
 		}
 
-		if self
-			.removed_prefixes
-			.iter()
-			.any(|prefix| path.starts_with(prefix))
-		{
+		if self.is_removed(&path) {
 			self.retry_candidates.remove(&(root, path));
 			return;
 		}
@@ -2519,8 +2521,9 @@ impl Recursor {
 		});
 		let mut paths: Vec<_> = self
 			.logical
-			.iter()
-			.filter(|(path, watch)| path.starts_with(prefix) && watch.owners.contains_key(root))
+			.range::<Path, _>(from(prefix))
+			.take_while(|(path, _)| path.starts_with(prefix))
+			.filter(|(_, watch)| watch.owners.contains_key(root))
 			.map(|(path, _)| path.clone())
 			.collect();
 		paths.sort_by_key(|path| Reverse(path.components().count()));
@@ -2557,8 +2560,9 @@ impl Recursor {
 
 		let mut paths: Vec<_> = self
 			.logical
-			.keys()
-			.filter(|path| path.starts_with(prefix))
+			.range::<Path, _>(from(prefix))
+			.map(|(path, _)| path)
+			.take_while(|path| path.starts_with(prefix))
 			.cloned()
 			.collect();
 		paths.sort_by(|left, right| {
@@ -2977,6 +2981,31 @@ mod tests {
 			errors.extend(step.errors);
 		}
 		panic!("recursor did not settle");
+	}
+
+	#[test]
+	fn removing_a_directory_keeps_its_siblings_with_the_same_prefix() {
+		let (mut recursor, _backend, scanner) = fixture();
+		let siblings = ["/root/a", "/root/a-b", "/root/a.b", "/root/ab"];
+		for path in ["/root", "/root/a/b"].iter().chain(&siblings) {
+			directory(&scanner, path);
+		}
+		entries(&scanner, "/root", &siblings);
+		entries(&scanner, "/root/a", &["/root/a/b"]);
+		recursor.reconcile(&[WatchedPath::recursive("/root")], filter([]));
+		assert!(drain(&mut recursor).is_empty());
+
+		recursor.topology_remove("/root/a".into());
+		assert!(drain(&mut recursor).is_empty());
+		let watched: Vec<_> = recursor.logical.keys().collect();
+		assert_eq!(
+			watched,
+			["/root", "/root/a-b", "/root/a.b", "/root/ab"].map(Path::new)
+		);
+		assert!(recursor.is_removed(Path::new("/root/a/b")));
+		assert!(!recursor.is_removed(Path::new("/root/a-b")));
+		recursor.topology_create("/root/a".into());
+		assert!(!recursor.is_removed(Path::new("/root/a/b")));
 	}
 
 	#[test]
