@@ -195,11 +195,11 @@ jobs:
       working-directory: crates/bosion
       shell: bash
 
-  # macOS runners are scarce, and each job needs its own, so do everything in one. Each suite runs even
-  # if a previous one fails.
+  # GitHub's macOS runners are often unavailable, so this uses Blacksmith's. Their minutes are limited, so
+  # do everything in one job. Each suite runs even if a previous one fails.
   macos:
     name: Test macos
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-latest
 
     steps:
     - uses: actions/checkout@v7
