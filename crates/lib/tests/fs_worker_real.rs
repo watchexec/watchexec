@@ -97,6 +97,22 @@ impl Filterer for DirFilter {
 	}
 }
 
+/// Rejects files named "unwanted" before they're queued.
+#[derive(Debug)]
+struct PrecheckFilter;
+
+impl Filterer for PrecheckFilter {
+	fn precheck_event(&self, event: &Event) -> bool {
+		!event_paths(event)
+			.iter()
+			.any(|path| path.to_string_lossy().ends_with("unwanted"))
+	}
+
+	fn check_event(&self, _event: &Event, _priority: Priority) -> Result<bool, RuntimeError> {
+		panic!("the filesystem worker only does the first check")
+	}
+}
+
 struct FsHarness {
 	case: WatcherCase,
 	config: Arc<Config>,
@@ -114,7 +130,17 @@ impl FsHarness {
 		follow_symlinks: bool,
 		filterer: impl Filterer + 'static,
 	) -> Self {
-		let config = Arc::new(Config::default());
+		Self::start_with_config(case, paths, follow_symlinks, filterer, Config::default()).await
+	}
+
+	async fn start_with_config(
+		case: WatcherCase,
+		paths: Vec<WatchedPath>,
+		follow_symlinks: bool,
+		filterer: impl Filterer + 'static,
+		config: Config,
+	) -> Self {
+		let config = Arc::new(config);
 		config.file_watcher(case.watcher);
 		config.follow_symlinks(follow_symlinks);
 		config.filterer(filterer);
@@ -675,6 +701,160 @@ async fn a_change_just_before_a_pathset_change_is_reported_for_a_root_that_stays
 					"removing a file just before changing the pathset",
 				)
 				.await;
+		}
+		harness.shutdown().await;
+	}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_that_fail_the_first_check_are_not_queued() {
+	for case in managed_watcher_cases() {
+		let temp = make_tempdir(case, "precheck");
+		let mut harness = FsHarness::start(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			PrecheckFilter,
+		)
+		.await;
+
+		let unwanted = temp.path().join("unwanted");
+		let wanted = temp.path().join("wanted-file");
+		write_file(&unwanted, "content");
+		harness
+			.assert_no_path_under(std::slice::from_ref(&unwanted), "creating an unwanted file")
+			.await;
+		write_file(&wanted, "content");
+		harness
+			.wait_for_any_path(std::slice::from_ref(&wanted), "creating a wanted file")
+			.await;
+		harness.shutdown().await;
+	}
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn access_events_can_be_turned_off_and_on() {
+	let is_access = |event: &Event| {
+		event
+			.tags
+			.iter()
+			.any(|tag| matches!(tag, Tag::FileEventKind(EventKind::Access(_))))
+	};
+	for case in managed_watcher_cases() {
+		if !matches!(case.watcher, Watcher::Native) {
+			continue;
+		}
+		let temp = make_tempdir(case, "access");
+		let config = Config::default();
+		config.fs_access_events(false);
+		let mut harness = FsHarness::start_with_config(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			(),
+			config,
+		)
+		.await;
+
+		let file = temp.path().join("file");
+		write_file(&file, "content");
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+		let mut received = 0;
+		while let Ok((event, _)) = harness.events.try_recv() {
+			assert!(!is_access(&event), "{event:?}");
+			received += 1;
+		}
+		assert!(received > 0, "changes are still reported");
+
+		harness.config.fs_access_events(true);
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+		write_file(&file, "more");
+		harness
+			.wait_for_any_path_matching(std::slice::from_ref(&file), is_access, "writing a file")
+			.await;
+		harness.shutdown().await;
+	}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_is_cut_short_when_not_every_event_is_needed() {
+	for case in managed_watcher_cases() {
+		let temp = make_tempdir(case, "burst-cut-short");
+		let mut config = Config::default();
+		config.event_channel_size = 4;
+		config.fs_every_event(false);
+		let mut harness = FsHarness::start_with_config(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			(),
+			config,
+		)
+		.await;
+
+		for index in 0..500 {
+			write_file(&temp.path().join(format!("file-{index}")), "content");
+		}
+		// Let the events pile up before any is received.
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+
+		let mut received = 0;
+		while let Ok(Ok(_)) = timeout(QUIET_TIMEOUT, harness.events.recv()).await {
+			received += 1;
+		}
+		// At most those in the channel, and the one that waited for room in it.
+		assert!((1..=5).contains(&received), "{}: {received}", case.name);
+
+		let last = temp.path().join("last");
+		write_file(&last, "content");
+		harness
+			.wait_for_any_path_matching(std::slice::from_ref(&last), |_| true, "a later change")
+			.await;
+		harness.shutdown().await;
+	}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_larger_than_the_event_channel_is_reported_in_full() {
+	for case in managed_watcher_cases() {
+		let temp = make_tempdir(case, "burst");
+		let mut config = Config::default();
+		config.event_channel_size = 4;
+		let mut harness = FsHarness::start_with_config(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			(),
+			config,
+		)
+		.await;
+
+		let files: Vec<_> = (0..500)
+			.map(|index| temp.path().join(format!("file-{index}")))
+			.collect();
+		for file in &files {
+			write_file(file, "content");
+		}
+		// Let the events pile up before any is received.
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+
+		let mut missing: std::collections::HashSet<_> = files.into_iter().collect();
+		let deadline = Instant::now() + TEST_TIMEOUT;
+		while !missing.is_empty() {
+			let received = timeout(
+				deadline.saturating_duration_since(Instant::now()),
+				harness.events.recv(),
+			)
+			.await;
+			let Ok(Ok((event, _))) = received else {
+				panic!("{}: {} files weren't reported", case.name, missing.len());
+			};
+			for path in event_paths(&event) {
+				for alias in harness.aliases_for(&path) {
+					missing.remove(&alias);
+				}
+			}
 		}
 		harness.shutdown().await;
 	}

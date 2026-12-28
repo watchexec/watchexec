@@ -128,15 +128,22 @@ fn apply_batch(
 	}
 }
 
+/// The settings which a watcher has to be created again for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WatcherOptions {
+	pub(super) follow_symlinks: bool,
+	pub(super) access_events: bool,
+}
+
 pub(super) fn create_notify(
 	kind: Watcher,
-	follow_symlinks: bool,
+	options: WatcherOptions,
 	handler: impl notify::EventHandler,
 ) -> notify::Result<Box<dyn Backend>> {
 	create_notify_for_recommended(
 		kind,
 		<notify::RecommendedWatcher as notify::Watcher>::kind(),
-		follow_symlinks,
+		options,
 		handler,
 	)
 	.map(|(backend, _)| backend)
@@ -145,10 +152,10 @@ pub(super) fn create_notify(
 fn create_notify_for_recommended(
 	kind: Watcher,
 	recommended: notify::WatcherKind,
-	follow_symlinks: bool,
+	options: WatcherOptions,
 	handler: impl notify::EventHandler,
 ) -> notify::Result<(Box<dyn Backend>, notify::WatcherKind)> {
-	let config = notify_config(kind, follow_symlinks);
+	let config = notify_config(kind, options);
 	if kind.backend_kind_for(recommended) == notify::WatcherKind::PollWatcher {
 		notify::PollWatcher::new(handler, config).map(|watcher| {
 			(
@@ -166,8 +173,12 @@ fn create_notify_for_recommended(
 	}
 }
 
-fn notify_config(kind: Watcher, follow_symlinks: bool) -> notify::Config {
-	let config = notify::Config::default().with_follow_symlinks(follow_symlinks);
+fn notify_config(kind: Watcher, options: WatcherOptions) -> notify::Config {
+	let mut config = notify::Config::default().with_follow_symlinks(options.follow_symlinks);
+	if !options.access_events {
+		let event_kinds = config.event_kinds() - notify::EventKindMask::ALL_ACCESS;
+		config = config.with_event_kinds(event_kinds);
+	}
 	match kind {
 		Watcher::Native => config,
 		Watcher::Poll(delay) => config.with_poll_interval(delay),
@@ -213,6 +224,11 @@ mod tests {
 
 	use super::*;
 
+	const OPTIONS: WatcherOptions = WatcherOptions {
+		follow_symlinks: true,
+		access_events: true,
+	};
+
 	fn ignore_events(_: notify::Result<notify::Event>) {}
 
 	#[test]
@@ -220,7 +236,7 @@ mod tests {
 		let (_, actual) = create_notify_for_recommended(
 			Watcher::Native,
 			notify::WatcherKind::Kqueue,
-			true,
+			OPTIONS,
 			ignore_events,
 		)
 		.unwrap();
@@ -232,7 +248,7 @@ mod tests {
 		let (_, actual) = create_notify_for_recommended(
 			Watcher::Native,
 			<notify::RecommendedWatcher as notify::Watcher>::kind(),
-			true,
+			OPTIONS,
 			ignore_events,
 		)
 		.unwrap();
@@ -244,7 +260,7 @@ mod tests {
 		let (_, actual) = create_notify_for_recommended(
 			Watcher::Poll(std::time::Duration::from_millis(1234)),
 			<notify::RecommendedWatcher as notify::Watcher>::kind(),
-			true,
+			OPTIONS,
 			ignore_events,
 		)
 		.unwrap();
@@ -254,7 +270,7 @@ mod tests {
 	#[test]
 	fn native_poll_uses_notify_default_interval() {
 		assert_eq!(
-			notify_config(Watcher::Native, true).poll_interval(),
+			notify_config(Watcher::Native, OPTIONS).poll_interval(),
 			notify::Config::default().poll_interval()
 		);
 	}
@@ -263,15 +279,37 @@ mod tests {
 	fn explicit_poll_uses_configured_interval() {
 		let interval = std::time::Duration::from_millis(1234);
 		assert_eq!(
-			notify_config(Watcher::Poll(interval), true).poll_interval(),
+			notify_config(Watcher::Poll(interval), OPTIONS).poll_interval(),
 			Some(interval)
 		);
 	}
 
 	#[test]
 	fn notify_config_preserves_symlink_policy() {
-		assert!(notify_config(Watcher::Native, true).follow_symlinks());
-		assert!(!notify_config(Watcher::Native, false).follow_symlinks());
+		for follow_symlinks in [true, false] {
+			let options = WatcherOptions {
+				follow_symlinks,
+				..OPTIONS
+			};
+			assert_eq!(
+				notify_config(Watcher::Native, options).follow_symlinks(),
+				follow_symlinks
+			);
+		}
+	}
+
+	#[test]
+	fn notify_config_only_leaves_out_access_events() {
+		let all = notify_config(Watcher::Native, OPTIONS).event_kinds();
+		assert_eq!(all, notify::Config::default().event_kinds());
+		let options = WatcherOptions {
+			access_events: false,
+			..OPTIONS
+		};
+		assert_eq!(
+			notify_config(Watcher::Native, options).event_kinds(),
+			notify::EventKindMask::CORE
+		);
 	}
 
 	fn watch_op(path: &str) -> PathOp {

@@ -29,6 +29,20 @@ pub trait Filterer: std::fmt::Debug + Send + Sync {
 		Ok(true)
 	}
 
+	/// Called on filesystem events as they arrive, to discard unwanted ones before they're queued.
+	///
+	/// In a large burst of changes, this saves the memory and time that queueing them would take.
+	/// Events which pass are still given to [`Filterer::check_event`] later, so only return `false`
+	/// for an event which that would discard too.
+	///
+	/// This is synchronous, must not block the thread, and should be even faster than `check_event`:
+	/// leave out any checks which are slow, or which have side effects.
+	///
+	/// The default implementation accepts every event.
+	fn precheck_event(&self, _event: &Event) -> bool {
+		true
+	}
+
 	/// Called on (almost) every event, and should return `false` if the event is to be discarded.
 	///
 	/// Checking whether an event passes a filter is synchronous, should be fast, and must not block
@@ -55,6 +69,10 @@ impl Filterer for () {
 impl<T: Filterer + ?Sized> Filterer for Arc<T> {
 	fn check_dir(&self, path: &Path) -> Result<bool, RuntimeError> {
 		Self::as_ref(self).check_dir(path)
+	}
+
+	fn precheck_event(&self, event: &Event) -> bool {
+		Self::as_ref(self).precheck_event(event)
 	}
 
 	fn check_event(&self, event: &Event, priority: Priority) -> Result<bool, RuntimeError> {
@@ -93,6 +111,10 @@ impl ChangeableFilterer {
 impl Filterer for ChangeableFilterer {
 	fn check_dir(&self, path: &Path) -> Result<bool, RuntimeError> {
 		self.snapshot().check_dir(path)
+	}
+
+	fn precheck_event(&self, event: &Event) -> bool {
+		self.snapshot().precheck_event(event)
 	}
 
 	fn check_event(&self, event: &Event, priority: Priority) -> Result<bool, RuntimeError> {

@@ -409,6 +409,13 @@ impl Filterer for GlobsetFilterer {
 		}
 	}
 
+	/// Filter an event before it's queued.
+	///
+	/// This is the same as `check_event`, as that is fast and can be repeated safely.
+	fn precheck_event(&self, event: &Event) -> bool {
+		self.check_event(event, Priority::Normal).unwrap_or(true)
+	}
+
 	/// Filter an event.
 	///
 	/// This implementation never errors.

@@ -36,6 +36,13 @@ impl Filterer for IgnoreFilterer {
 		Ok(self.0.check_dir(path))
 	}
 
+	/// Filter an event before it's queued.
+	///
+	/// This is the same as `check_event`, as that is fast and has no side effects.
+	fn precheck_event(&self, event: &Event) -> bool {
+		self.check_event(event, Priority::Normal).unwrap_or(true)
+	}
+
 	/// Filter an event.
 	///
 	/// This implementation never errors. It returns `Ok(false)` if the event is ignored according

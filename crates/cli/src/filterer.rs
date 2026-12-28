@@ -35,25 +35,15 @@ impl Filterer for WatchexecFilterer {
 		self.inner.check_dir(path)
 	}
 
+	// The filter programs can have side effects, so they only run in `check_event`.
+	fn precheck_event(&self, event: &Event) -> bool {
+		self.check_kind(event) && self.inner.precheck_event(event)
+	}
+
 	#[tracing::instrument(level = "trace", skip(self))]
 	fn check_event(&self, event: &Event, priority: Priority) -> Result<bool, RuntimeError> {
-		for tag in &event.tags {
-			if let Tag::FileEventKind(fek) = tag {
-				let normalised = match fek {
-					FileEventKind::Access(_) => FsEvent::Access,
-					FileEventKind::Modify(ModifyKind::Name(_)) => FsEvent::Rename,
-					FileEventKind::Modify(ModifyKind::Metadata(_)) => FsEvent::Metadata,
-					FileEventKind::Modify(_) => FsEvent::Modify,
-					FileEventKind::Create(_) => FsEvent::Create,
-					FileEventKind::Remove(_) => FsEvent::Remove,
-					_ => continue,
-				};
-
-				trace!(allowed=?self.fs_events, this=?normalised, "check against fs event filter");
-				if !self.fs_events.contains(&normalised) {
-					return Ok(false);
-				}
-			}
+		if !self.check_kind(event) {
+			return Ok(false);
 		}
 
 		trace!("check against original event");
@@ -89,6 +79,30 @@ fn legacy_match_warning(LegacyMatch { filter, path, .. }: &LegacyMatch) -> Strin
 }
 
 impl WatchexecFilterer {
+	/// Whether `--fs-events` includes the kind of the event.
+	fn check_kind(&self, event: &Event) -> bool {
+		for tag in &event.tags {
+			if let Tag::FileEventKind(fek) = tag {
+				let normalised = match fek {
+					FileEventKind::Access(_) => FsEvent::Access,
+					FileEventKind::Modify(ModifyKind::Name(_)) => FsEvent::Rename,
+					FileEventKind::Modify(ModifyKind::Metadata(_)) => FsEvent::Metadata,
+					FileEventKind::Modify(_) => FsEvent::Modify,
+					FileEventKind::Create(_) => FsEvent::Create,
+					FileEventKind::Remove(_) => FsEvent::Remove,
+					_ => continue,
+				};
+
+				trace!(allowed=?self.fs_events, this=?normalised, "check against fs event filter");
+				if !self.fs_events.contains(&normalised) {
+					return false;
+				}
+			}
+		}
+
+		true
+	}
+
 	/// Create a new filterer from the given arguments
 	pub async fn new(args: &Args) -> Result<Arc<Self>> {
 		let project_origin = args.filtering.project_origin.clone().unwrap();
@@ -225,6 +239,45 @@ mod tests {
 			extensions_to_filter(&extensions),
 			["rs", "txt", "md", "tar.gz"].map(OsString::from)
 		);
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn first_check_has_every_filter_except_programs() {
+		use watchexec_events::filekind::{AccessKind, CreateKind};
+
+		let dir = tempfile::tempdir().unwrap();
+		let origin = dunce::canonicalize(dir.path()).unwrap();
+		std::fs::write(origin.join(".ignore"), "/ignored.rs\n").unwrap();
+		let mut args =
+			Args::parse_from(["watchexec", "-e", "rs", "--filter-prog", "false", "true"]);
+		args.command.workdir = Some(origin.clone());
+		args.filtering.project_origin = Some(origin.clone());
+		args.filtering.normalise(&args.command).await.unwrap();
+		let filterer = WatchexecFilterer::new(&args).await.unwrap();
+
+		let create = FileEventKind::Create(CreateKind::File);
+		for (name, kind, expected) in [
+			("wanted.rs", create, true),
+			("other.txt", create, false),
+			("ignored.rs", create, false),
+			("wanted.rs", FileEventKind::Access(AccessKind::Any), false),
+		] {
+			let event = Event {
+				tags: vec![
+					Tag::FileEventKind(kind),
+					Tag::Path {
+						path: origin.join(name),
+						file_type: Some(FileType::File),
+					},
+				],
+				metadata: Default::default(),
+			};
+			assert_eq!(filterer.precheck_event(&event), expected, "{name} {kind:?}");
+			assert!(
+				!filterer.check_event(&event, Priority::Normal).unwrap(),
+				"the program rejects everything"
+			);
+		}
 	}
 
 	#[tokio::test]

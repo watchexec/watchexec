@@ -124,6 +124,27 @@ pub struct Config {
 	/// hierarchy.
 	pub follow_symlinks: Changeable<bool>,
 
+	/// Whether to report files being opened, and closed after writing, where that's supported.
+	///
+	/// These are most of the events for a file that is written, so if they aren't of use, disabling
+	/// this makes large bursts of changes much cheaper. Changes are reported either way.
+	///
+	/// Default is true.
+	pub fs_access_events: Changeable<bool>,
+
+	/// Whether the action handler needs every filesystem event.
+	///
+	/// If it only matters that something changed, and not what, disabling this limits how much
+	/// memory a large burst of changes takes. Events that are waiting are then discarded whenever
+	/// one is reported, so there is still always an event after the last change.
+	///
+	/// Don't disable this if [`Filterer::check_event`](crate::filter::Filterer::check_event) can
+	/// reject events that [`precheck_event`](crate::filter::Filterer::precheck_event) accepts, as
+	/// the event that's kept could be one of those.
+	///
+	/// Default is true.
+	pub fs_every_event: Changeable<bool>,
+
 	/// Listen for Unix job-control signals (`SIGTSTP` and `SIGCONT`).
 	///
 	/// This is disabled by default because installing a `SIGTSTP` listener suppresses the operating
@@ -170,7 +191,8 @@ pub struct Config {
 	/// The buffer size of the channel which carries events.
 	///
 	/// The default (4096) is usually fine. If you expect a much larger throughput of events,
-	/// adjusting this value may help.
+	/// adjusting this value may help. Filesystem events which don't fit are kept until there's
+	/// room, but repeated events of the same kind for the same path may be merged.
 	///
 	/// This is unchangeable at runtime and must be set before Watchexec instantiation.
 	pub event_channel_size: usize,
@@ -192,6 +214,8 @@ impl Default for Config {
 			pathset: Default::default(),
 			file_watcher: Default::default(),
 			follow_symlinks: Changeable::new(true),
+			fs_access_events: Changeable::new(true),
+			fs_every_event: Changeable::new(true),
 			signal_job_control: false,
 			keyboard_events: Default::default(),
 			throttle: Changeable::new(Duration::from_millis(50)),
@@ -294,6 +318,20 @@ impl Config {
 	pub fn follow_symlinks(&self, follow: bool) -> &Self {
 		debug!(?follow, "Config: follow symlinks");
 		self.follow_symlinks.replace(follow);
+		self.signal_change()
+	}
+
+	/// Set whether files being opened and closed is reported.
+	pub fn fs_access_events(&self, enable: bool) -> &Self {
+		debug!(?enable, "Config: filesystem access events");
+		self.fs_access_events.replace(enable);
+		self.signal_change()
+	}
+
+	/// Set whether the action handler needs every filesystem event.
+	pub fn fs_every_event(&self, enable: bool) -> &Self {
+		debug!(?enable, "Config: every filesystem event");
+		self.fs_every_event.replace(enable);
 		self.signal_change()
 	}
 
