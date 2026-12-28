@@ -8,26 +8,27 @@ watchexec - Execute commands when watched files change
 \[**\--completions**\] \[**\--color**\] \[**-d**\|**\--debounce**\]
 \[**\--delay-run**\] \[**-e**\|**\--exts**\] \[**-E**\|**\--env**\]
 \[**\--emit-events-to**\] \[**\--exit-on-error**\]
-\[**-f**\|**\--filter**\] \[**\--socket**\] \[**\--filter-file**\]
+\[**-f**\|**\--filter**\] \[**\--filter-file**\]
 \[**-j**\|**\--filter-prog**\] \[**\--fs-events**\]
 \[**-i**\|**\--ignore**\] \[**\--initial-events**\]
 \[**-I**\|**\--interactive**\] \[**\--ignore-file**\]
 \[**\--ignore-nothing**\] \[**\--log-file**\] \[**\--manual**\]
 \[**\--map-signal**\] \[**-n** \] \[**-N**\|**\--notify**\]
 \[**\--no-default-ignore**\] \[**\--no-discover-ignore**\]
-\[**\--no-process-group**\] \[**\--no-global-ignore**\]
-\[**\--no-meta**\] \[**\--no-project-ignore**\] \[**\--no-vcs-ignore**\]
+\[**\--no-process-group**\] \[**\--no-follow-symlinks**\]
+\[**\--no-global-ignore**\] \[**\--no-meta**\]
+\[**\--no-project-ignore**\] \[**\--no-vcs-ignore**\]
 \[**-o**\|**\--on-busy-update**\] \[**\--only-emit-events**\]
 \[**\--poll**\] \[**\--print-events**\] \[**\--project-origin**\]
 \[**-p**\|**\--postpone**\] \[**-q**\|**\--quiet**\]
-\[**-Q**\|**\--quote**\] \[**-r**\|**\--restart**\]
-\[**-s**\|**\--signal**\] \[**\--shell**\] \[**\--stdin-quit**\]
-\[**\--stop-signal**\] \[**\--stop-timeout**\] \[**\--timeout**\]
-\[**\--timings**\] \[**-v**\|**\--verbose**\]\...
-\[**-w**\|**\--watch**\] \[**\--workdir**\]
-\[**-W**\|**\--watch-non-recursive**\] \[**\--wrap-process**\]
-\[**-F**\|**\--watch-file**\] \[**\--no-follow-symlinks**\]
-\[**-h**\|**\--help**\] \[**-V**\|**\--version**\] \[*COMMAND*\]
+\[**-Q**\|**\--quote**\] \[**\--rerun-after**\]
+\[**-r**\|**\--restart**\] \[**-s**\|**\--signal**\] \[**\--shell**\]
+\[**\--socket**\] \[**\--stdin-quit**\] \[**\--stop-signal**\]
+\[**\--stop-timeout**\] \[**\--timeout**\] \[**\--timings**\]
+\[**-v**\|**\--verbose**\]\... \[**-w**\|**\--watch**\]
+\[**\--workdir**\] \[**-F**\|**\--watch-file**\] \[**\--wrap-process**\]
+\[**-W**\|**\--watch-non-recursive**\] \[**-h**\|**\--help**\]
+\[**-V**\|**\--version**\] \[*COMMAND*\]
 
 # DESCRIPTION
 
@@ -170,35 +171,6 @@ Watch lib and src directories for changes, rebuilding each time:
     Use key=value syntax. Multiple variables can be set by repeating the
     option.
 
-**\--socket** *\<PORT\>*
-
-:   Provide a socket to the command
-
-    This implements the systemd socket-passing protocol, like with
-    \`systemfd\`: sockets are opened from the watchexec process, and
-    then passed to the commands it runs. This lets you keep sockets open
-    and avoid address reuse issues or dropping packets.
-
-    This option can be supplied multiple times, to open multiple
-    sockets.
-
-    The value can be either of \`PORT\` (opens a TCP listening socket at
-    that port), \`HOST:PORT\` (specify a host IP address; IPv6 addresses
-    can be specified \`\[bracketed\]\`), \`TYPE::PORT\` or
-    \`TYPE::HOST:PORT\` (specify a socket type, \`tcp\` / \`udp\`).
-
-    This integration only provides basic support, if you want more
-    control you should use the \`systemfd\` tool from
-    \<https://github.com/mitsuhiko/systemfd\>, upon which this is based.
-    The syntax here and the spawning behaviour is identical to
-    \`systemfd\`, and both watchexec and systemfd are compatible
-    implementations of the systemd socket-activation protocol.
-
-    Watchexec does \_not\_ set the \`LISTEN_PID\` variable on unix,
-    which means any child process of your command could accidentally
-    bind to the sockets, unless the \`LISTEN\_\*\` variables are removed
-    from the environment.
-
 **-n**
 
 :   Shorthand for \'\--shell=none\'
@@ -288,6 +260,35 @@ Watch lib and src directories for changes, rebuilding each time:
     Use with a unix shell and options:
 
     \$ watchexec \--shell=\'zsh -x -o shwordsplit\' \-- scr
+
+**\--socket** *\<PORT\>*
+
+:   Provide a socket to the command
+
+    This implements the systemd socket-passing protocol, like with
+    \`systemfd\`: sockets are opened from the watchexec process, and
+    then passed to the commands it runs. This lets you keep sockets open
+    and avoid address reuse issues or dropping packets.
+
+    This option can be supplied multiple times, to open multiple
+    sockets.
+
+    The value can be either of \`PORT\` (opens a TCP listening socket at
+    that port), \`HOST:PORT\` (specify a host IP address; IPv6 addresses
+    can be specified \`\[bracketed\]\`), \`TYPE::PORT\` or
+    \`TYPE::HOST:PORT\` (specify a socket type, \`tcp\` / \`udp\`).
+
+    This integration only provides basic support, if you want more
+    control you should use the \`systemfd\` tool from
+    \<https://github.com/mitsuhiko/systemfd\>, upon which this is based.
+    The syntax here and the spawning behaviour is identical to
+    \`systemfd\`, and both watchexec and systemfd are compatible
+    implementations of the systemd socket-activation protocol.
+
+    Watchexec does \_not\_ set the \`LISTEN_PID\` variable on unix,
+    which means any child process of your command could accidentally
+    bind to the sockets, unless the \`LISTEN\_\*\` variables are removed
+    from the environment.
 
 **\--stop-signal** *\<SIGNAL\>*
 
@@ -608,6 +609,22 @@ Watch lib and src directories for changes, rebuilding each time:
     this option, it will instead wait until an event is detected before
     running the command as normal.
 
+**\--rerun-after** *\<DURATION\>*
+
+:   Re-run the command if it hasn\'t run for this long
+
+    This is for commands which also depend on something that can\'t be
+    watched, such as the time or a remote service. The command still
+    runs on changes as usual.
+
+    The time is counted from when the command finishes, and starts over
+    whenever it runs for any other reason, so this never interrupts a
+    command which is still running. With \'\--postpone\', it only starts
+    counting after the first run.
+
+    Takes a time span value such as \"30s\", \"5min\", or \"1h 30m\". It
+    must be greater than zero.
+
 **-r**, **\--restart**
 
 :   Restart the process if it\'s still running
@@ -827,6 +844,17 @@ Watch lib and src directories for changes, rebuilding each time:
     Note that default ignores are still loaded, see
     \'\--no-default-ignore\'.
 
+**\--no-follow-symlinks**
+
+:   Don\'t follow directory symlinks when watching
+
+    By default, Watchexec follows directory symlinks while constructing
+    recursive watches. With this option, their targets are not included;
+    changes to the symlinks themselves may still produce events.
+
+    The native macOS watcher does not follow directory symlinks outside
+    the watched hierarchy, even without this option.
+
 **\--no-global-ignore**
 
 :   Don\'t load global ignores
@@ -944,16 +972,6 @@ Watch lib and src directories for changes, rebuilding each time:
     will cause Watchexec to not watch any paths. Other event sources
     (like signals or key events) may still be used.
 
-**-W**, **\--watch-non-recursive** *\<PATH\>*
-
-:   Watch a specific directory, non-recursively
-
-    Unlike \'-w\', folders watched with this option are not recursed
-    into.
-
-    This option can be specified multiple times to watch multiple
-    directories non-recursively.
-
 **-F**, **\--watch-file** *\<PATH\>*
 
 :   Watch files and directories from a file
@@ -967,16 +985,15 @@ Watch lib and src directories for changes, rebuilding each time:
     The special value \'-\' will read from STDIN; this in incompatible
     with \'\--stdin-quit\'.
 
-**\--no-follow-symlinks**
+**-W**, **\--watch-non-recursive** *\<PATH\>*
 
-:   Don\'t follow directory symlinks when watching
+:   Watch a specific directory, non-recursively
 
-    By default, Watchexec follows directory symlinks while constructing
-    recursive watches. With this option, their targets are not included;
-    changes to the symlinks themselves may still produce events.
+    Unlike \'-w\', folders watched with this option are not recursed
+    into.
 
-    The native macOS watcher does not follow directory symlinks outside
-    the watched hierarchy, even without this option.
+    This option can be specified multiple times to watch multiple
+    directories non-recursively.
 
 # DEBUGGING
 
@@ -1084,7 +1101,7 @@ help.
 
 # VERSION
 
-v2.9.1
+v2.10.0
 
 # AUTHORS
 
