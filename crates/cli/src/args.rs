@@ -15,6 +15,7 @@ pub(crate) mod filtering;
 pub(crate) mod logging;
 pub(crate) mod output;
 
+// `display_order` is computed from the long name: see "Adding a CLI option" in CONTRIBUTING.md.
 const OPTSET_COMMAND: &str = "Command";
 const OPTSET_DEBUGGING: &str = "Debugging";
 const OPTSET_EVENTS: &str = "Events";
