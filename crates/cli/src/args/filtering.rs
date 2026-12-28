@@ -209,6 +209,11 @@ pub struct FilteringArgs {
 	/// Provide a glob-like filter pattern, and only events for files matching the pattern will be
 	/// emitted. Multiple patterns can be given by repeating the option. Events that are not from
 	/// files (e.g. signals, keyboard events) will pass through untouched.
+	///
+	/// A literal path relative to the project origin can select a file excluded by an ignore
+	/// file. For example, with '*.foo' in .gitignore, '-f thisone.foo' selects just that file
+	/// at the project root. Wildcards do not override ignore files. Ignored directories and
+	/// '--ignore' patterns still take precedence.
 	#[arg(
 		long = "filter",
 		short = 'f',

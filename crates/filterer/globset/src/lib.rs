@@ -34,9 +34,9 @@ fn simplify_path(path: &Path) -> PathBuf {
 /// may contain matching events.
 #[cfg_attr(feature = "full_debug", derive(Debug))]
 pub struct GlobsetFilterer {
-	#[cfg_attr(not(unix), allow(dead_code))]
 	origin: PathBuf,
 	filters: Gitignore,
+	literal_filters: HashSet<PathBuf>,
 	ignores: Gitignore,
 	whitelist: HashSet<PathBuf>,
 	ignore_files: IgnoreFilterer,
@@ -49,6 +49,7 @@ impl std::fmt::Debug for GlobsetFilterer {
 		f.debug_struct("GlobsetFilterer")
 			.field("origin", &self.origin)
 			.field("filters", &"ignore::gitignore::Gitignore{...}")
+			.field("literal_filters", &self.literal_filters.len())
 			.field("ignores", &"ignore::gitignore::Gitignore{...}")
 			.field("ignore_files", &self.ignore_files)
 			.field("extensions", &self.extensions)
@@ -70,6 +71,9 @@ impl GlobsetFilterer {
 	/// Ignores and filters are passed as a tuple of the glob pattern as a string and an optional
 	/// path of the folder the pattern should apply in (e.g. the folder a gitignore file is in).
 	/// A `None` to the latter will mark the pattern as being global.
+	///
+	/// A literal filter can select an exact origin-relative file excluded by an ignore file.
+	/// Ignore globs and ignored parent directories still take precedence.
 	///
 	/// The extensions list is used to filter files by extension.
 	///
@@ -95,7 +99,18 @@ impl GlobsetFilterer {
 		let mut filters_builder = GitignoreBuilder::new(&origin);
 		let mut ignores_builder = GitignoreBuilder::new(&origin);
 
+		let mut literal_filters = HashSet::new();
 		for (filter, in_path) in filters {
+			// Keep the exact paths separately: a later matching wildcard can hide a literal
+			// in Gitignore::matched, and a bare name normally matches at any depth.
+			if !filter.is_empty()
+				&& !filter.starts_with(['!', '#'])
+				&& !filter.ends_with('/')
+				&& !filter.contains(['*', '?', '[', '{', '\\'])
+			{
+				literal_filters.insert(PathBuf::from(filter.trim_start_matches('/')));
+			}
+
 			trace!(filter=?&filter, "add filter to globset filterer");
 			filters_builder
 				.add_line(in_path.clone(), &filter)
@@ -145,6 +160,7 @@ impl GlobsetFilterer {
 		Ok(Self {
 			origin,
 			filters,
+			literal_filters,
 			ignores,
 			whitelist,
 			ignore_files,
@@ -178,6 +194,19 @@ impl GlobsetFilterer {
 		}
 
 		self.ignores.matched(path, is_dir).is_ignore()
+	}
+
+	/// Only an exact match can override an ignore file. Never reopen an ignored subtree.
+	fn matches_literal_file(&self, path: &Path) -> bool {
+		let Ok(relative) = path.strip_prefix(&self.origin) else {
+			return false;
+		};
+		self.literal_filters.contains(relative)
+			&& self.filters.matched(path, false).is_ignore()
+			&& !self.ignored_by_globs(path, false)
+			&& path
+				.parent()
+				.is_some_and(|parent| self.ignore_files.0.check_dir(parent))
 	}
 
 	/// Return whether a path matches the positive filters and extensions.
@@ -302,16 +331,16 @@ impl Filterer for GlobsetFilterer {
 			}
 		}
 
+		trace!("checking internal ignore filterer");
+		if !self
+			.ignore_files
+			.check_event(event, priority)
+			.expect("IgnoreFilterer never errors")
 		{
-			trace!("checking internal ignore filterer");
-			if !self
-				.ignore_files
-				.check_event(event, priority)
-				.expect("IgnoreFilterer never errors")
-			{
-				trace!("internal ignore filterer matched (fail)");
-				return Ok(false);
-			}
+			return Ok(!self.literal_filters.is_empty()
+				&& event.paths().any(|(path, kind)| {
+					!matches!(kind, Some(FileType::Dir)) && self.matches_literal_file(path)
+				}));
 		}
 
 		let mut paths = event.paths().peekable();
