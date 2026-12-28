@@ -343,6 +343,8 @@ struct WorkerState {
 	events: priority::Sender<Event, Priority>,
 	/// The next event to send, if the events channel was full.
 	undelivered: Option<Event>,
+	/// See [`Config::fs_every_event`].
+	every_event: bool,
 	processed_topology: u64,
 	retained_generations: HashSet<u64>,
 	pending_ready: Option<PendingReady>,
@@ -367,6 +369,7 @@ impl WorkerState {
 			callback_fence,
 			events,
 			undelivered: None,
+			every_event: true,
 			processed_topology: 0,
 			retained_generations: HashSet::new(),
 			pending_ready: None,
@@ -375,6 +378,7 @@ impl WorkerState {
 	}
 
 	fn apply_config(&mut self, config: &Config) -> Result<(), CriticalError> {
+		self.every_event = config.fs_every_event.get();
 		let pathset = config.pathset.get();
 		let normalized_pathset: HashSet<_> = pathset
 			.iter()
@@ -659,6 +663,19 @@ impl WorkerState {
 		})
 	}
 
+	/// Whether the event that's about to be delivered makes the ones that arrived so far redundant.
+	///
+	/// It's delivered after all of them, so if it's only of interest that there was a change, it
+	/// stands for theirs too. That needs the filter to accept it, which may have been replaced.
+	fn undelivered_stands_for_all(&self) -> bool {
+		!self.every_event
+			&& self.undelivered.as_ref().map_or(false, |event| {
+				self.applied
+					.as_ref()
+					.map_or(true, |applied| applied.filter.precheck_event(event))
+			})
+	}
+
 	fn ordinary_ready(&self, message: &OrdinaryMessage) -> bool {
 		message.topology_sequence <= self.processed_topology && !self.recursor_has_work()
 	}
@@ -683,6 +700,11 @@ impl WorkerState {
 			.applied
 			.as_ref()
 			.map_or_else(Watcher::default, |applied| applied.watcher);
+		if !self.every_event {
+			// The worker discards what this makes redundant before it delivers it.
+			self.undelivered = Some(convert_event(&message.event));
+			return;
+		}
 		match process_event(Ok(message.event), watcher, &self.events) {
 			Ok(undelivered) => self.undelivered = undelivered,
 			Err(error) => errors.push_back(error),
@@ -855,10 +877,20 @@ async fn run_worker(
 		}
 
 		// Take events from the channel even when they can't be handled yet, to merge repeated ones.
-		for _ in 0..MAX_RECEIVED_AT_ONCE {
+		let redundant = state.undelivered_stands_for_all();
+		if redundant {
+			backlog = Backlog::default();
+			pending_ordinary = None;
+		}
+		let receive = if redundant {
+			ordinary_rx.len()
+		} else {
+			MAX_RECEIVED_AT_ONCE
+		};
+		for _ in 0..receive {
 			match ordinary_rx.try_recv() {
 				Ok(message) => {
-					if state.wants(&message) {
+					if !redundant && state.wants(&message) {
 						backlog.push(message);
 					}
 					progressed = true;

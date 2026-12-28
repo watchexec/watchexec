@@ -5,6 +5,7 @@
 - Fix: keep filesystem events which arrive faster than they can be handled, instead of dropping them.
 - Add `Filterer::precheck_event` to discard unwanted filesystem events before they're queued, which saves memory and time in large bursts.
 - Add `Config::fs_access_events` to turn off the events for files being opened and closed, which are most of the events for a file that is written.
+- Add `Config::fs_every_event` to limit the memory that large bursts of changes take, when it only matters that something changed.
 ## v8.5.1 (2026-12-28)
 - Fix: ignore path events without a file event kind when reporting environment variables.
 - Fix: keep the `FSEvents` watcher when the pathset changes, preserving pending events on roots which stay watched ([#1185](https://github.com/watchexec/watchexec/issues/1185))

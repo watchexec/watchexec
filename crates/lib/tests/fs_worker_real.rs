@@ -778,6 +778,44 @@ async fn access_events_can_be_turned_off_and_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_is_cut_short_when_not_every_event_is_needed() {
+	for case in managed_watcher_cases() {
+		let temp = make_tempdir(case, "burst-cut-short");
+		let mut config = Config::default();
+		config.event_channel_size = 4;
+		config.fs_every_event(false);
+		let mut harness = FsHarness::start_with_config(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			(),
+			config,
+		)
+		.await;
+
+		for index in 0..500 {
+			write_file(&temp.path().join(format!("file-{index}")), "content");
+		}
+		// Let the events pile up before any is received.
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+
+		let mut received = 0;
+		while let Ok(Ok(_)) = timeout(QUIET_TIMEOUT, harness.events.recv()).await {
+			received += 1;
+		}
+		// At most those in the channel, and the one that waited for room in it.
+		assert!((1..=5).contains(&received), "{}: {received}", case.name);
+
+		let last = temp.path().join("last");
+		write_file(&last, "content");
+		harness
+			.wait_for_any_path_matching(std::slice::from_ref(&last), |_| true, "a later change")
+			.await;
+		harness.shutdown().await;
+	}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_burst_larger_than_the_event_channel_is_reported_in_full() {
 	for case in managed_watcher_cases() {
 		let temp = make_tempdir(case, "burst");

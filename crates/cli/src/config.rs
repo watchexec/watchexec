@@ -189,6 +189,7 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 		config.follow_symlinks(false);
 	}
 	config.fs_access_events(args.filtering.filter_fs_events.contains(&FsEvent::Access));
+	config.fs_every_event(needs_every_event(args));
 
 	let once = args.once;
 	let clear = args.output.screen_clear;
@@ -1606,6 +1607,26 @@ fn test_parse_path_resolves_before_validating() {
 }
 
 #[test]
+fn every_event_is_needed_only_when_something_uses_them() {
+	use clap::Parser;
+
+	let needs = |options: &[&str]| {
+		needs_every_event(&Args::parse_from(
+			["watchexec"].iter().chain(options).chain(&["echo"]),
+		))
+	};
+	assert!(!needs(&[]));
+	assert!(!needs(&["--exts=rs", "--on-busy-update=queue"]));
+	assert!(needs(&["--print-events"]));
+	assert!(needs(&["--emit-events-to=environment"]));
+	assert!(needs(&["--emit-events-to=json-stdio"]));
+	assert!(needs_every_event(&Args::parse_from([
+		"watchexec",
+		"--only-emit-events"
+	])));
+}
+
+#[test]
 #[cfg(test)]
 fn test_shell_spec_whitespace_is_trimmed() {
 	use clap::Parser;
@@ -1890,6 +1911,16 @@ fn end_of_process(
 	}
 
 	Some(*status)
+}
+
+/// Whether anything uses the events themselves, and not only that there was one.
+///
+/// Filter programs may reject any event, so they need to be asked about all of them.
+fn needs_every_event(args: &Args) -> bool {
+	args.only_emit_events
+		|| args.logging.print_events
+		|| !matches!(args.events.emit_events_to, EmitEvents::None)
+		|| !args.filtering.filter_programs_parsed.is_empty()
 }
 
 #[instrument(level = "trace")]
