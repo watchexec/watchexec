@@ -1970,6 +1970,10 @@ fn raw_signal(signal: Signal) -> i32 {
 		Signal::Suspend => 19,
 		#[cfg(not(unix))]
 		Signal::TerminalSuspend => 20,
+		// `Signal` is non-exhaustive. A future variant has no portable number here;
+		// 0 is this crate's unknown-signal value, and 128 + 0 is still a failure.
+		#[cfg(not(unix))]
+		_ => 0,
 	}
 }
 
