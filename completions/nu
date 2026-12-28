@@ -63,6 +63,7 @@ module completions {
     --stdin-quit              # Exit when stdin closes
     --interactive(-I)         # Respond to keypresses to quit, restart, stop, or pause
     --exit-on-error           # Exit when the command has an error
+    --limit-time: string      # Stop watching after a fixed duration
     --postpone(-p)            # Wait until first change before running command
     --initial-events: string@"nu-complete watchexec initial_events" # Include existing paths in the first event emission
     --poll: string            # Poll for filesystem changes
