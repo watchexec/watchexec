@@ -145,6 +145,9 @@ pub mod command;
 pub mod errors;
 pub mod job;
 
+#[cfg(all(target_os = "macos", not(test)))]
+mod fork;
+
 #[cfg(unix)]
 mod foreground;
 
