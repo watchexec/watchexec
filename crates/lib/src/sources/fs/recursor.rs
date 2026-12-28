@@ -105,6 +105,27 @@ struct CoverageWatch {
 	mode: RecursiveMode,
 }
 
+impl CoverageWatch {
+	/// Whether to keep this registration, once installed, when `desired` is wanted.
+	///
+	/// A registration inside a wider one is kept, as it still accepts the events which predate the
+	/// wider one, and adds nothing to the stream. This is only possible if both report the same
+	/// paths: the backend uses the innermost registration to name the path of an event.
+	fn is_retained_by(&self, desired: &Self) -> bool {
+		if self.canonical == desired.canonical {
+			return true;
+		}
+		desired.mode == RecursiveMode::Recursive
+			&& matches!(
+				(
+					self.canonical.strip_prefix(&desired.canonical),
+					self.path.strip_prefix(&desired.path),
+				),
+				(Ok(canonical), Ok(path)) if canonical == path
+			)
+	}
+}
+
 #[derive(Debug)]
 struct ReplayWatch {
 	watch_path: PathBuf,
@@ -329,7 +350,8 @@ impl Recursor {
 	}
 
 	pub(super) fn needs_retry(&self) -> bool {
-		self.coverage_pending
+		// Coverage which is still queued hasn't failed, and doesn't need a new watcher.
+		(self.coverage_pending && !self.coverage_work_pending)
 			|| !self.retry_roots.is_empty()
 			|| !self.retry_candidates.is_empty()
 			|| !self.replay_desired.is_empty()
@@ -1038,18 +1060,16 @@ impl Recursor {
 			})
 			.cloned()
 			.collect();
-		let retargeted = requests.iter().any(|request| {
-			self.coverage_installed.iter().any(|installed| {
-				installed.path == request.path && installed.canonical != request.canonical
-			})
-		});
-		if retargeted {
-			// The backend finds registrations by canonical path, so the previous target of this path
-			// can't be named to remove it.
+		let obsolete = self.obsolete_coverage();
+		if obsolete
+			.iter()
+			.any(|path| matches!(self.scanner.canonicalize(path), Ok(now) if &now != path))
+		{
+			// The backend resolves paths again before removing them, so this would remove whichever
+			// registration the path leads to now.
 			result.rebuild_backend = true;
 			return;
 		}
-		let obsolete = self.obsolete_coverage();
 		if requests.is_empty() && obsolete.is_empty() {
 			self.coverage_pending = false;
 			return;
@@ -1134,7 +1154,7 @@ impl Recursor {
 		}
 
 		self.coverage_installed
-			.retain(|installed| !obsolete.contains(&installed.path));
+			.retain(|installed| !obsolete.contains(&installed.canonical));
 
 		let mut installed = Vec::new();
 		for request in requests {
@@ -1169,7 +1189,7 @@ impl Recursor {
 			self.coverage_pending = true;
 			return;
 		}
-		// The backend holds one registration per canonical path, and the latest replaces the others.
+		// Adding a registration replaces the previous one for the same canonical path.
 		self.coverage_installed.retain(|previous| {
 			!installed
 				.iter()
@@ -1181,21 +1201,20 @@ impl Recursor {
 			.any(|path| !self.skipped_additions.contains(path));
 	}
 
-	/// The installed coverage that the current roots don't need.
+	/// The canonical paths of the installed coverage that the current roots don't need.
 	///
-	/// Coverage inside a wider desired registration is kept. It costs nothing, as Notify doesn't add
-	/// it to the stream, and it still accepts the events which predate the wider registration.
+	/// The backend identifies registrations by canonical path, which still names the right one
+	/// after a symlink on the configured path has changed.
 	fn obsolete_coverage(&self) -> Vec<PathBuf> {
 		self.coverage_installed
 			.iter()
 			.filter(|installed| {
-				!self.coverage_desired.iter().any(|desired| {
-					desired.canonical == installed.canonical
-						|| (desired.mode == RecursiveMode::Recursive
-							&& installed.canonical.starts_with(&desired.canonical))
-				})
+				!self
+					.coverage_desired
+					.iter()
+					.any(|desired| installed.is_retained_by(desired))
 			})
-			.map(|installed| installed.path.clone())
+			.map(|installed| installed.canonical.clone())
 			.collect()
 	}
 
@@ -1284,13 +1303,21 @@ impl Recursor {
 				.components()
 				.count()
 				.cmp(&right.canonical.components().count())
+				.then_with(|| {
+					let non_recursive =
+						|watch: &CoverageWatch| watch.mode != RecursiveMode::Recursive;
+					non_recursive(left).cmp(&non_recursive(right))
+				})
 				.then_with(|| left.path.cmp(&right.path))
 		});
+		// The backend holds one registration per canonical path, so request only the widest: a
+		// narrower one could replace it.
 		let mut minimized: Vec<CoverageWatch> = Vec::new();
 		for request in coverage {
 			if minimized.iter().any(|existing| {
-				existing.mode == RecursiveMode::Recursive
-					&& request.canonical.starts_with(&existing.canonical)
+				request.canonical == existing.canonical
+					|| (existing.mode == RecursiveMode::Recursive
+						&& request.canonical.starts_with(&existing.canonical))
 			}) {
 				continue;
 			}
@@ -3760,6 +3787,115 @@ mod tests {
 			.operations
 			.iter()
 			.any(|operation| matches!(operation, Operation::Unwatch(_))));
+	}
+
+	#[test]
+	fn fsevents_a_wider_root_replaces_coverage_that_reports_other_paths() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/root", "/root/child"] {
+			directory(&scanner, path);
+		}
+		entries(&scanner, "/root", &["/root/child"]);
+		scanner
+			.lock()
+			.unwrap()
+			.directories
+			.insert("/alias".into(), "/root/child".into());
+		recursor.reconcile(&[WatchedPath::recursive("/alias")], filter([]));
+		drain(&mut recursor);
+
+		recursor.reconcile(&[WatchedPath::recursive("/root")], filter([]));
+		drain(&mut recursor);
+		assert_eq!(unwatched(&backend, "/root/child"), 1);
+		// Events named after the previous root would be dropped.
+		assert!(!recursor.event_is_public(
+			&notify::Event::new(EventKind::Any).add_path("/alias/deep/file".into())
+		));
+	}
+
+	#[test]
+	fn fsevents_a_non_recursive_alias_does_not_narrow_a_recursive_root() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		directory(&scanner, "/target");
+		scanner
+			.lock()
+			.unwrap()
+			.directories
+			.insert("/alias".into(), "/target".into());
+		let target = WatchedPath::recursive("/target");
+		recursor.reconcile(&[target.clone()], filter([]));
+		drain(&mut recursor);
+		backend.lock().unwrap().operations.clear();
+
+		recursor.reconcile(&[target, WatchedPath::non_recursive("/alias")], filter([]));
+		drain(&mut recursor);
+		assert_eq!(watch_batches(&backend), Vec::<Vec<_>>::new());
+		assert!(recursor
+			.event_is_public(&notify::Event::new(EventKind::Any).add_path("/target/file".into())));
+	}
+
+	#[test]
+	fn fsevents_a_removed_root_that_leads_elsewhere_rebuilds_the_backend() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/a", "/b"] {
+			directory(&scanner, path);
+		}
+		let b = WatchedPath::recursive("/b");
+		recursor.reconcile(&[WatchedPath::recursive("/a"), b.clone()], filter([]));
+		drain(&mut recursor);
+
+		scanner
+			.lock()
+			.unwrap()
+			.directories
+			.insert("/a".into(), "/b".into());
+		recursor.reconcile(&[b], filter([]));
+		run_until_rebuild(&mut recursor);
+		assert_eq!(unwatched(&backend, "/a"), 0);
+	}
+
+	#[test]
+	fn fsevents_a_retargeted_root_removes_the_previous_target() {
+		let (mut recursor, backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		let point_at = |target: &str| {
+			scanner
+				.lock()
+				.unwrap()
+				.directories
+				.insert("/alias".into(), target.into());
+		};
+		directory(&scanner, "/other");
+		let alias = WatchedPath::recursive("/alias");
+		point_at("/target-a");
+		recursor.reconcile(&[alias.clone()], filter([]));
+		drain(&mut recursor);
+
+		point_at("/target-b");
+		recursor.reconcile(&[alias, WatchedPath::recursive("/other")], filter([]));
+		drain(&mut recursor);
+		assert_eq!(unwatched(&backend, "/target-a"), 1);
+		assert!(watch_batches(&backend)[1]
+			.contains(&(PathBuf::from("/alias"), RecursiveMode::Recursive)));
+	}
+
+	#[test]
+	fn fsevents_queued_coverage_is_not_a_retry() {
+		let (mut recursor, _backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		for path in ["/a", "/b"] {
+			directory(&scanner, path);
+		}
+		let a = WatchedPath::recursive("/a");
+		recursor.reconcile(&[a.clone()], filter([]));
+		drain(&mut recursor);
+
+		// Another pathset change can arrive before this one has been carried out.
+		recursor.reconcile(&[a, WatchedPath::recursive("/b")], filter([]));
+		assert!(!recursor.needs_retry());
 	}
 
 	#[test]
