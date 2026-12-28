@@ -210,6 +210,10 @@ pub struct FilteringArgs {
 	/// emitted. Multiple patterns can be given by repeating the option. Events that are not from
 	/// files (e.g. signals, keyboard events) will pass through untouched.
 	///
+	/// A pattern which names a folder, like 'src' or 'src/', also matches everything inside it. If it
+	/// ends with a wildcard, like 'src/*', it only matches what's directly in the folder; use 'src/**'
+	/// for everything inside the folder but not the folder itself.
+	///
 	/// A literal path relative to the project origin can select a file excluded by an ignore
 	/// file. For example, with '*.foo' in .gitignore, '-f thisone.foo' selects just that file
 	/// at the project root. Wildcards do not override ignore files. Ignored directories and

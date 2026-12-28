@@ -15,7 +15,10 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{
+	gitignore::{Gitignore, GitignoreBuilder},
+	Match,
+};
 use ignore_files::{Error, IgnoreFile, IgnoreFilter};
 use normalize_path::NormalizePath;
 use tracing::{debug, trace, trace_span};
@@ -27,6 +30,29 @@ fn simplify_path(path: &Path) -> PathBuf {
 	dunce::simplified(path).normalize()
 }
 
+/// Whether a filter pattern names a folder it could match, rather than using a wildcard for it.
+///
+/// This is so `src` and `src/*/` select everything inside the folders they match, but `src/*` only
+/// selects what's directly in `src`.
+fn can_name_folder(pattern: &str) -> bool {
+	if pattern.ends_with('/') {
+		return true;
+	}
+
+	let name = pattern.rsplit('/').next().unwrap_or(pattern);
+	let mut chars = name.chars();
+	while let Some(c) = chars.next() {
+		match c {
+			'\\' => {
+				chars.next();
+			}
+			'*' | '?' | '[' | '{' => return false,
+			_ => {}
+		}
+	}
+	true
+}
+
 /// A simple filterer in the style of the watchexec v1.17 filter.
 ///
 /// Its source-directory check uses ignore files and ignore globs only. Positive filters, extension
@@ -36,6 +62,7 @@ fn simplify_path(path: &Path) -> PathBuf {
 pub struct GlobsetFilterer {
 	origin: PathBuf,
 	filters: Gitignore,
+	folder_filters: Gitignore,
 	literal_filters: HashSet<PathBuf>,
 	ignores: Gitignore,
 	whitelist: HashSet<PathBuf>,
@@ -49,6 +76,7 @@ impl std::fmt::Debug for GlobsetFilterer {
 		f.debug_struct("GlobsetFilterer")
 			.field("origin", &self.origin)
 			.field("filters", &"ignore::gitignore::Gitignore{...}")
+			.field("folder_filters", &"ignore::gitignore::Gitignore{...}")
 			.field("literal_filters", &self.literal_filters.len())
 			.field("ignores", &"ignore::gitignore::Gitignore{...}")
 			.field("ignore_files", &self.ignore_files)
@@ -71,6 +99,9 @@ impl GlobsetFilterer {
 	/// Ignores and filters are passed as a tuple of the glob pattern as a string and an optional
 	/// path of the folder the pattern should apply in (e.g. the folder a gitignore file is in).
 	/// A `None` to the latter will mark the pattern as being global.
+	///
+	/// A filter which names a folder also selects everything inside it, except for what's excluded by
+	/// a negated filter. Filters ending with a wildcard, like `src/*`, only select what they match.
 	///
 	/// A literal filter can select an exact origin-relative file excluded by an ignore file.
 	/// Ignore globs and ignored parent directories still take precedence.
@@ -97,6 +128,7 @@ impl GlobsetFilterer {
 		})?;
 		let origin = simplify_path(&origin);
 		let mut filters_builder = GitignoreBuilder::new(&origin);
+		let mut folder_filters_builder = GitignoreBuilder::new(&origin);
 		let mut ignores_builder = GitignoreBuilder::new(&origin);
 
 		let mut literal_filters = HashSet::new();
@@ -109,6 +141,15 @@ impl GlobsetFilterer {
 				&& !filter.contains(['*', '?', '[', '{', '\\'])
 			{
 				literal_filters.insert(PathBuf::from(filter.trim_start_matches('/')));
+			}
+
+			if filter.starts_with('!') || can_name_folder(&filter) {
+				folder_filters_builder
+					.add_line(in_path.clone(), &filter)
+					.map_err(|err| Error::Glob {
+						file: in_path.clone(),
+						err,
+					})?;
 			}
 
 			trace!(filter=?&filter, "add filter to globset filterer");
@@ -125,6 +166,9 @@ impl GlobsetFilterer {
 		}
 
 		let filters = filters_builder
+			.build()
+			.map_err(|err| Error::Glob { file: None, err })?;
+		let folder_filters = folder_filters_builder
 			.build()
 			.map_err(|err| Error::Glob { file: None, err })?;
 		let ignores = ignores_builder
@@ -160,6 +204,7 @@ impl GlobsetFilterer {
 		Ok(Self {
 			origin,
 			filters,
+			folder_filters,
 			literal_filters,
 			ignores,
 			whitelist,
@@ -209,6 +254,23 @@ impl GlobsetFilterer {
 				.is_some_and(|parent| self.ignore_files.0.check_dir(parent))
 	}
 
+	/// Return whether a path is inside a folder named by a filter.
+	///
+	/// The closest folder which matches any filter decides, so a negated filter can exclude part of a
+	/// selected folder. This doesn't look above the project origin, nor at the origin itself.
+	fn in_filtered_folder(&self, path: &Path) -> bool {
+		if self.folder_filters.num_ignores() == 0 || !path.starts_with(&self.origin) {
+			return false;
+		}
+
+		path.ancestors()
+			.skip(1)
+			.take_while(|folder| *folder != self.origin)
+			.map(|folder| self.folder_filters.matched(folder, true))
+			.find(|matched| !matched.is_none())
+			.map_or(false, |matched| matched.is_ignore())
+	}
+
 	/// Return whether a path matches the positive filters and extensions.
 	///
 	/// Passes when neither are configured.
@@ -218,9 +280,16 @@ impl GlobsetFilterer {
 			trace!("running through glob filters");
 			filtered = true;
 
-			if self.filters.matched(path, is_dir).is_ignore() {
-				trace!("allowed by globset filters");
-				return true;
+			match self.filters.matched(path, is_dir) {
+				Match::Ignore(_) => {
+					trace!("allowed by globset filters");
+					return true;
+				}
+				Match::None if self.in_filtered_folder(path) => {
+					trace!("allowed by globset filters on a parent folder");
+					return true;
+				}
+				Match::None | Match::Whitelist(_) => {}
 			}
 
 			// Watchexec 1.x bug, TODO remove at 2.0
