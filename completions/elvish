@@ -38,6 +38,7 @@ set edit:completion:arg-completer[watchexec] = {|@words|
             cand --debounce 'Time to wait for new events before taking action'
             cand --initial-events 'Include existing paths in the first event emission'
             cand --poll 'Poll for filesystem changes'
+            cand --rerun-after 'Re-run the command if it hasn''t run for this long'
             cand --emit-events-to 'Configure event emission'
             cand -w 'Watch a specific file or directory'
             cand --watch 'Watch a specific file or directory'

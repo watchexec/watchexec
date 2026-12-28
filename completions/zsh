@@ -35,6 +35,7 @@ _watchexec() {
 '--debounce=[Time to wait for new events before taking action]:TIMEOUT:_default' \
 '--initial-events=[Include existing paths in the first event emission]:KIND:(create)' \
 '--poll=[Poll for filesystem changes]::INTERVAL:_default' \
+'(-1 --only-emit-events)--rerun-after=[Re-run the command if it hasn'\''t run for this long]:DURATION:_default' \
 '--emit-events-to=[Configure event emission]:MODE:(environment stdio file json-stdio json-file none)' \
 '*-w+[Watch a specific file or directory]:PATH:_files' \
 '*--watch=[Watch a specific file or directory]:PATH:_files' \

@@ -14,14 +14,15 @@ use super::{command::CommandArgs, filtering::FilteringArgs, TimeSpan, OPTSET_EVE
 
 type PollInterval = TimeSpan<1_000_000>;
 
-fn parse_poll_interval(value: &str) -> Result<PollInterval, String> {
-	let interval = value
-		.parse::<PollInterval>()
+/// Parse a duration for which zero would make a busy loop.
+fn parse_nonzero<const UNITLESS: u64>(value: &str) -> Result<TimeSpan<UNITLESS>, String> {
+	let span = value
+		.parse::<TimeSpan<UNITLESS>>()
 		.map_err(|err| err.to_string())?;
-	if interval.0.is_zero() {
-		return Err("the polling interval must be greater than zero".into());
+	if span.0.is_zero() {
+		return Err("the duration must be greater than zero".into());
 	}
-	Ok(interval)
+	Ok(span)
 }
 
 #[derive(Debug, Clone, Parser)]
@@ -55,7 +56,7 @@ pub struct EventsArgs {
 		long,
 		help_heading = OPTSET_EVENTS,
 		conflicts_with_all = ["on_busy_update"],
-		display_order = 180,
+		display_order = 181,
 	)]
 	pub restart: bool,
 
@@ -222,11 +223,31 @@ pub struct EventsArgs {
 		alias = "force-poll",
 		num_args = 0..=1,
 		default_missing_value = "30s",
-		value_parser = parse_poll_interval,
+		value_parser = parse_nonzero::<1_000_000>,
 		value_name = "INTERVAL",
 		display_order = 160,
 	)]
 	pub poll: Option<PollInterval>,
+
+	/// Re-run the command if it hasn't run for this long
+	///
+	/// This is for commands which also depend on something that can't be watched, such as the time or
+	/// a remote service. The command still runs on changes as usual.
+	///
+	/// The time is counted from when the command finishes, and starts over whenever it runs for any
+	/// other reason, so this never interrupts a command which is still running. With '--postpone', it
+	/// only starts counting after the first run.
+	///
+	/// Takes a time span value such as "30s", "5min", or "1h 30m". It must be greater than zero.
+	#[arg(
+		long,
+		help_heading = OPTSET_EVENTS,
+		value_parser = parse_nonzero::<1_000_000_000>,
+		value_name = "DURATION",
+		conflicts_with_all = ["once", "only_emit_events"],
+		display_order = 180,
+	)]
+	pub rerun_after: Option<TimeSpan>,
 
 	/// Configure event emission
 	///
@@ -515,6 +536,28 @@ mod tests {
 			.unwrap();
 			assert_eq!(args.events.poll.map(|span| span.0), expected);
 		}
+	}
+
+	#[test]
+	fn rerun_after_must_be_positive_and_needs_repeated_runs() {
+		let parse = |options: &[&str]| {
+			super::super::Args::try_parse_from(
+				["watchexec"].iter().chain(options).chain(&["--", "true"]),
+			)
+		};
+		let args = parse(&["--rerun-after", "1m 30s"]).unwrap();
+		assert_eq!(
+			args.events.rerun_after.unwrap().0,
+			std::time::Duration::from_secs(90)
+		);
+		assert_eq!(
+			parse(&["--rerun-after", "0s"]).unwrap_err().kind(),
+			ErrorKind::ValueValidation
+		);
+		assert_eq!(
+			parse(&["-1", "--rerun-after", "1s"]).unwrap_err().kind(),
+			ErrorKind::ArgumentConflict
+		);
 	}
 
 	fn parse_map_signal(value: &str) -> Result<Vec<SignalMapping>, String> {

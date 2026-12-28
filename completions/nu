@@ -66,6 +66,7 @@ module completions {
     --postpone(-p)            # Wait until first change before running command
     --initial-events: string@"nu-complete watchexec initial_events" # Include existing paths in the first event emission
     --poll: string            # Poll for filesystem changes
+    --rerun-after: string     # Re-run the command if it hasn't run for this long
     --emit-events-to: string@"nu-complete watchexec emit_events_to" # Configure event emission
     --watch(-w): path         # Watch a specific file or directory
     --watch-non-recursive(-W): path # Watch a specific directory, non-recursively
