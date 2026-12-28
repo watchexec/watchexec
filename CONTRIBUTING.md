@@ -36,12 +36,31 @@ To use [Tokio Console](https://github.com/tokio-rs/console):
 
 - Maintainers are busy or may not have the bandwidth, be patient.
 - AI assistance is not prohibited, but must be disclosed. This can be a
-  `Co-authored-by: Name <email>` commit trailer or similar.
+  `Co-authored-by: Name <email>` commit trailer or similar. There must also be [a person behind the
+  PR](#ai-and-people).
 - Do _not_ change the version number in the PR.
 - Do _not_ change Cargo.toml or other project metadata, unless specifically asked for, or if that's
   the point of the PR (like adding a crates.io category).
 
 Apart from that, welcome and thank you for your time!
+
+### AI and people
+
+Use whatever tools you like to write a change, but a person has to be the one contributing it. That
+means someone who:
+
+- wants this particular change, and can say why in their own words;
+- asked for the PR to be opened, after looking at what's in it;
+- reads the review, and decides what to do about it. An agent can help you write a reply, but
+  shouldn't be holding the conversation for you.
+
+Please don't point an agent at the issue tracker to find things to fix, or leave one to open PRs and
+answer comments in the background. Reviewing takes a person's time and attention, and it's only fair
+that there's a person on the other side. PRs which seem to have nobody behind them may be closed
+without a review, even if the code is fine.
+
+If you'd like to help but don't have a change in mind, the tokens are appreciated, but they're not
+what the project is short of. [A donation](https://liberapay.com/passcod) goes further.
 
 
 ## Releasing
