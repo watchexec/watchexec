@@ -128,7 +128,7 @@ uuid = { version = "1.13.1", features = ["v4"] }
 windows-sys = { version = ">= 0.59.0, < 0.102.0", features = ["Win32_Networking_WinSock"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = "0.1.39"
+mimalloc = "3.7.3"
 
 [build-dependencies]
 embed-resource = "3.0.1"

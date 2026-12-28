@@ -729,9 +729,16 @@ Watch lib and src directories for changes, rebuilding each time:
     \'all(.tags\[\] \| select(.kind == \"path\"); .absolute \|
     test(\"\[.\]test\[.\]js\$\")) \| not\'
 
-    Pass any event that creates a file:
+    Pass events that create a file or directory:
 
     \'any(.tags\[\] \| select(.kind == \"fs\"); .simple == \"create\")\'
+
+    Filter out events whose paths are all known directories. This
+    accepts events without paths and events with an unknown file type,
+    such as some removals.
+
+    \'\[.tags\[\] \| select(.kind == \"path\")\] \| (length == 0 or
+    any(.\[\]; .filetype != \"dir\"))\'
 
     Pass events that touch executable files:
 

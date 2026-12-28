@@ -15,6 +15,7 @@ pub(crate) mod filtering;
 pub(crate) mod logging;
 pub(crate) mod output;
 
+// `display_order` is computed from the long name: see "Adding a CLI option" in CONTRIBUTING.md.
 const OPTSET_COMMAND: &str = "Command";
 const OPTSET_DEBUGGING: &str = "Debugging";
 const OPTSET_EVENTS: &str = "Events";
@@ -336,4 +337,46 @@ fn unreadable_argfile_is_an_error() {
 			format!("while expanding @argfile {}", path.display())
 		);
 	}
+}
+
+#[test]
+fn display_order_is_computed_from_names() {
+	use clap::CommandFactory;
+	use std::collections::BTreeMap;
+
+	let command = Args::command();
+	let mut sections = BTreeMap::<_, Vec<_>>::new();
+	for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+		let name = match (arg.get_long(), arg.get_short()) {
+			(Some(long), _) => long.to_owned(),
+			(None, Some(short)) => short.to_string(),
+			(None, None) => continue,
+		};
+		sections
+			.entry(arg.get_help_heading().unwrap_or("Options"))
+			.or_default()
+			.push((name, arg.get_display_order()));
+	}
+
+	let mut wrong = Vec::new();
+	for (section, mut options) in sections {
+		options.sort_unstable();
+		let mut ranks = BTreeMap::new();
+		for (name, actual) in options {
+			let letter = name.as_bytes()[0];
+			let rank = ranks.entry(letter).or_insert(0);
+			let expected = usize::from(letter - b'a' + 1) * 10 + *rank;
+			*rank += 1;
+			if actual != expected {
+				wrong.push(format!(
+					"{name} ({section}) has display_order {actual}, expected {expected}"
+				));
+			}
+		}
+	}
+	assert!(
+		wrong.is_empty(),
+		"see \"Adding a CLI option\" in CONTRIBUTING.md:\n{}",
+		wrong.join("\n")
+	);
 }
