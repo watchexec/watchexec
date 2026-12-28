@@ -114,10 +114,10 @@ fn unix_time(secs: i64, nanos: i64) -> Option<SystemTime> {
 	SystemTime::UNIX_EPOCH.checked_add(since_epoch)
 }
 
-/// The current time, as the filesystem would record it.
+/// The current time, or slightly earlier, as the filesystem would record it.
 ///
-/// Linux stamps files from a clock which only advances on each timer tick, so a file written just
-/// after reading the precise clock can have an earlier time.
+/// Files are stamped from a clock which only advances on each timer tick, so a file written just
+/// after reading the precise clock can have an earlier time. Linux lets us read that clock.
 fn filesystem_now() -> SystemTime {
 	#[cfg(any(target_os = "linux", target_os = "android"))]
 	{
@@ -138,7 +138,8 @@ fn filesystem_now() -> SystemTime {
 			}
 		}
 	}
-	SystemTime::now()
+	// The longest tick is that of Windows, at 15.6 milliseconds.
+	SystemTime::now() - Duration::from_millis(20)
 }
 
 type Root = WatchedPath;
