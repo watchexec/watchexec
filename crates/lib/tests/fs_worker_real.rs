@@ -97,6 +97,22 @@ impl Filterer for DirFilter {
 	}
 }
 
+/// Rejects files named "unwanted" before they're queued.
+#[derive(Debug)]
+struct PrecheckFilter;
+
+impl Filterer for PrecheckFilter {
+	fn precheck_event(&self, event: &Event) -> bool {
+		!event_paths(event)
+			.iter()
+			.any(|path| path.to_string_lossy().ends_with("unwanted"))
+	}
+
+	fn check_event(&self, _event: &Event, _priority: Priority) -> Result<bool, RuntimeError> {
+		panic!("the filesystem worker only does the first check")
+	}
+}
+
 struct FsHarness {
 	case: WatcherCase,
 	config: Arc<Config>,
@@ -686,6 +702,32 @@ async fn a_change_just_before_a_pathset_change_is_reported_for_a_root_that_stays
 				)
 				.await;
 		}
+		harness.shutdown().await;
+	}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_that_fail_the_first_check_are_not_queued() {
+	for case in managed_watcher_cases() {
+		let temp = make_tempdir(case, "precheck");
+		let mut harness = FsHarness::start(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			PrecheckFilter,
+		)
+		.await;
+
+		let unwanted = temp.path().join("unwanted");
+		let wanted = temp.path().join("wanted-file");
+		write_file(&unwanted, "content");
+		harness
+			.assert_no_path_under(std::slice::from_ref(&unwanted), "creating an unwanted file")
+			.await;
+		write_file(&wanted, "content");
+		harness
+			.wait_for_any_path(std::slice::from_ref(&wanted), "creating a wanted file")
+			.await;
 		harness.shutdown().await;
 	}
 }

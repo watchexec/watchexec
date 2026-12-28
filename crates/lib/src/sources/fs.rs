@@ -647,6 +647,15 @@ impl WorkerState {
 		})
 	}
 
+	/// Whether an event is worth keeping until it can be handled.
+	fn wants(&self, message: &OrdinaryMessage) -> bool {
+		self.applied.as_ref().map_or(true, |applied| {
+			applied
+				.filter
+				.precheck_event(&convert_event(&message.event))
+		})
+	}
+
 	fn ordinary_ready(&self, message: &OrdinaryMessage) -> bool {
 		message.topology_sequence <= self.processed_topology && !self.recursor_has_work()
 	}
@@ -845,7 +854,12 @@ async fn run_worker(
 		// Take events from the channel even when they can't be handled yet, to merge repeated ones.
 		for _ in 0..MAX_RECEIVED_AT_ONCE {
 			match ordinary_rx.try_recv() {
-				Ok(message) => backlog.push(message),
+				Ok(message) => {
+					if state.wants(&message) {
+						backlog.push(message);
+					}
+					progressed = true;
+				}
 				Err(_) => break,
 			}
 		}
@@ -907,7 +921,9 @@ async fn run_worker(
 				}
 			}
 			Some(message) = ordinary_rx.recv() => {
-				backlog.push(message);
+				if state.wants(&message) {
+					backlog.push(message);
+				}
 			}
 			permit = errors.reserve(), if !runtime_errors.is_empty() => {
 				if let Ok(permit) = permit {
@@ -1004,14 +1020,19 @@ fn process_event(
 		kind,
 		err: FsWatcherError::Event(err),
 	})?;
+	let event = convert_event(&nev);
+	trace!(?event, "processed notify event into watchexec event");
+	try_deliver(event, n_events)
+}
 
+fn convert_event(nev: &notify::Event) -> Event {
 	let mut tags = Vec::with_capacity(4);
 	tags.push(Tag::Source(Source::Filesystem));
 	tags.push(Tag::FileEventKind(nev.kind));
 
-	for path in nev.paths {
+	for path in &nev.paths {
 		tags.push(Tag::Path {
-			file_type: metadata(&path)
+			file_type: metadata(path)
 				.ok()
 				.map(|metadata| metadata.file_type().into())
 				.or_else(|| file_type_from_kind(nev.kind)),
@@ -1033,13 +1054,10 @@ fn process_event(
 		event_metadata.insert("notify-backend".to_string(), vec![src.to_string()]);
 	}
 
-	let event = Event {
+	Event {
 		tags,
 		metadata: event_metadata,
-	};
-
-	trace!(?event, "processed notify event into watchexec event");
-	try_deliver(event, n_events)
+	}
 }
 
 /// Send an event if there's room, or else return it.
