@@ -524,13 +524,8 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 						move |context| {
 							if let Some(end) = end_of_process(context.current, outflags, timed_out)
 							{
-								*state.exit_code.lock().unwrap() = ExitCode::from(
-									end.into_exitstatus()
-										.code()
-										.unwrap_or(0)
-										.try_into()
-										.unwrap_or(1),
-								);
+								*state.exit_code.lock().unwrap() =
+									ExitCode::from(exit_code_of(end));
 							}
 						}
 					})
@@ -1807,14 +1802,7 @@ fn setup_process(
 						finished.store(true, Ordering::SeqCst);
 
 						// Store exit code in state
-						*state.exit_code.lock().unwrap() = ExitCode::from(
-							status
-								.into_exitstatus()
-								.code()
-								.unwrap_or(0)
-								.try_into()
-								.unwrap_or(1),
-						);
+						*state.exit_code.lock().unwrap() = ExitCode::from(exit_code_of(status));
 
 						// If exit_on_error is enabled and command failed, signal quit
 						if exit_on_error && !matches!(status, ProcessEnd::Success) {
@@ -2041,6 +2029,60 @@ fn emit_events_to_command(
 	}
 }
 
+/// Process status to use as watchexec's own exit code.
+///
+/// A normal exit code is kept. A death by signal uses the shell convention
+/// `128 + signal` so `--exit-on-error` does not report success. `ExitStatus::code()`
+/// is `None` for a signal, and the previous `unwrap_or(0)` turned that into exit 0.
+///
+/// Watchexec's own status is a `u8`. Windows exit codes can be larger than 255;
+/// those stay a failure (`1`) rather than wrapping to success.
+fn exit_code_of(end: ProcessEnd) -> u8 {
+	match end {
+		ProcessEnd::Success | ProcessEnd::Continued => 0,
+		ProcessEnd::ExitError(code) => u8::try_from(code.get()).unwrap_or(1),
+		ProcessEnd::ExitSignal(signal) => shell_signal_status(raw_signal(signal)),
+		ProcessEnd::ExitStop(signal) => shell_signal_status(signal.get()),
+		ProcessEnd::Exception(code) => u8::try_from(code.get()).unwrap_or(1),
+	}
+}
+
+fn shell_signal_status(signal: i32) -> u8 {
+	128u8.wrapping_add(u8::try_from(signal).unwrap_or(0))
+}
+
+fn raw_signal(signal: Signal) -> i32 {
+	match signal {
+		Signal::Custom(number) => number,
+		#[cfg(unix)]
+		other => other.to_nix().map_or(0, |sig| sig as i32),
+		#[cfg(not(unix))]
+		Signal::Hangup => 1,
+		#[cfg(not(unix))]
+		Signal::Interrupt => 2,
+		#[cfg(not(unix))]
+		Signal::Quit => 3,
+		#[cfg(not(unix))]
+		Signal::ForceStop => 9,
+		#[cfg(not(unix))]
+		Signal::User1 => 10,
+		#[cfg(not(unix))]
+		Signal::User2 => 12,
+		#[cfg(not(unix))]
+		Signal::Terminate => 15,
+		#[cfg(not(unix))]
+		Signal::Continue => 18,
+		#[cfg(not(unix))]
+		Signal::Suspend => 19,
+		#[cfg(not(unix))]
+		Signal::TerminalSuspend => 20,
+		// `Signal` is non-exhaustive. A future variant has no portable number here;
+		// 0 is this crate's unknown-signal value, and 128 + 0 is still a failure.
+		#[cfg(not(unix))]
+		_ => 0,
+	}
+}
+
 pub fn reset_screen() {
 	for cs in [
 		ClearScreen::WindowsCooked,
@@ -2060,5 +2102,51 @@ fn suspend_self() {
 	// survive across the stop.
 	if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
 		warn!(error = ?std::io::Error::last_os_error(), "failed to suspend watchexec");
+	}
+}
+
+#[cfg(test)]
+mod exit_code_tests {
+	use std::num::{NonZeroI32, NonZeroI64};
+
+	use super::{exit_code_of, ProcessEnd, Signal};
+
+	#[test]
+	fn keeps_a_normal_exit_code() {
+		assert_eq!(exit_code_of(ProcessEnd::Success), 0);
+		assert_eq!(
+			exit_code_of(ProcessEnd::ExitError(NonZeroI64::new(7).unwrap())),
+			7
+		);
+	}
+
+	#[test]
+	fn signal_death_is_not_success() {
+		let code = exit_code_of(ProcessEnd::ExitSignal(Signal::Terminate));
+		assert_ne!(code, 0);
+		#[cfg(unix)]
+		assert_eq!(code, 128 + Signal::Terminate.to_nix().unwrap() as u8);
+	}
+
+	#[test]
+	fn windows_exception_does_not_panic() {
+		let status_control_c_exit = NonZeroI32::new(-1_073_741_510).unwrap();
+		assert_eq!(
+			exit_code_of(ProcessEnd::Exception(status_control_c_exit)),
+			1
+		);
+	}
+
+	#[test]
+	fn exit_code_above_255_is_not_success() {
+		// Windows exit codes are wider than the u8 watchexec itself returns.
+		assert_eq!(
+			exit_code_of(ProcessEnd::ExitError(NonZeroI64::new(256).unwrap())),
+			1
+		);
+		assert_eq!(
+			exit_code_of(ProcessEnd::ExitError(NonZeroI64::new(0xC000_0005).unwrap())),
+			1
+		);
 	}
 }
