@@ -2713,12 +2713,21 @@ mod tests {
 			}
 		}
 
-		fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
+		fn update_batch(
+			&mut self,
+			unwatches: &[PathBuf],
+			watches: &[(PathBuf, RecursiveMode)],
+		) -> BatchWatchResult {
+			let mut errors = Vec::new();
+			for path in unwatches {
+				if let Err(error) = self.unwatch(path) {
+					errors.push((path.clone(), error));
+				}
+			}
 			let mut state = self.0.lock().unwrap();
 			state
 				.operations
 				.push(Operation::WatchBatch(watches.to_vec()));
-			let mut errors = Vec::new();
 			for (path, _) in watches {
 				if let Err(error) = fake_watch(&mut state, path) {
 					errors.push((path.clone(), error));

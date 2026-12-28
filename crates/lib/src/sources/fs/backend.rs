@@ -17,40 +17,16 @@ pub(super) trait Backend: Send {
 	fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()>;
 	fn unwatch(&mut self, path: &Path) -> notify::Result<()>;
 
-	/// Remove and add registrations together.
+	/// Remove and add registrations together, carrying on past individual failures.
 	///
-	/// Registrations in neither list are left alone, and the backend must not lose their events.
-	/// `FSEvents` cannot change a running stream, so Notify replaces the stream once per batch and
-	/// resumes it from where the previous one stopped.
+	/// The events of registrations in neither list must not be lost. `FSEvents` cannot change a
+	/// running stream, so Notify replaces the stream once per batch and resumes it from where the
+	/// previous one stopped.
 	fn update_batch(
 		&mut self,
 		unwatches: &[PathBuf],
 		watches: &[(PathBuf, RecursiveMode)],
-	) -> BatchWatchResult {
-		let mut errors = Vec::new();
-		for path in unwatches {
-			if let Err(error) = self.unwatch(path) {
-				errors.push((path.clone(), error));
-			}
-		}
-		let mut result = self.watch_batch(watches);
-		errors.append(&mut result.errors);
-		result.errors = errors;
-		result
-	}
-
-	fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
-		let mut errors = Vec::new();
-		for (path, mode) in watches {
-			if let Err(error) = self.watch(path, *mode) {
-				errors.push((path.clone(), error));
-			}
-		}
-		BatchWatchResult {
-			errors,
-			commit_error: None,
-		}
-	}
+	) -> BatchWatchResult;
 }
 
 /// Temporary backend used only while the worker synchronously recreates a
@@ -65,6 +41,17 @@ impl Backend for DisconnectedBackend {
 	fn unwatch(&mut self, _path: &Path) -> notify::Result<()> {
 		Err(notify::Error::generic("filesystem backend is disconnected"))
 	}
+
+	fn update_batch(
+		&mut self,
+		_unwatches: &[PathBuf],
+		_watches: &[(PathBuf, RecursiveMode)],
+	) -> BatchWatchResult {
+		BatchWatchResult {
+			errors: Vec::new(),
+			commit_error: Some(notify::Error::generic("filesystem backend is disconnected")),
+		}
+	}
 }
 
 impl<T> Backend for T
@@ -77,10 +64,6 @@ where
 
 	fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
 		notify::Watcher::unwatch(self, path)
-	}
-
-	fn watch_batch(&mut self, watches: &[(PathBuf, RecursiveMode)]) -> BatchWatchResult {
-		self.update_batch(&[], watches)
 	}
 
 	#[allow(
@@ -376,8 +359,9 @@ mod tests {
 
 		let mut watcher =
 			notify::RecommendedWatcher::new(ignore_events, notify::Config::default())?;
-		let result = Backend::watch_batch(
+		let result = Backend::update_batch(
 			&mut watcher,
+			&[],
 			&[
 				(first.clone(), RecursiveMode::NonRecursive),
 				(missing.clone(), RecursiveMode::NonRecursive),
