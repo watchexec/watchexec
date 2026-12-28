@@ -22,13 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform:
-          - ubuntu
-          - windows
-          - macos
+        include:
+          - { platform: ubuntu, runner: ubuntu-latest }
+          - { platform: windows, runner: windows-latest }
+          # GitHub's macOS runners are often unavailable
+          - { platform: macos, runner: blacksmith-6vcpu-macos-latest }
 
     name: Clippy on ${{ matrix.platform }}
-    runs-on: "${{ matrix.platform }}-latest"
+    runs-on: ${{ matrix.runner }}
 
     steps:
     - uses: actions/checkout@v7
