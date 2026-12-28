@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+- Filters which name a folder now also match everything inside it ([#188](https://github.com/watchexec/watchexec/issues/188))
+
 ## v8.0.9 (2026-12-28)
 ## v8.0.8 (2026-12-10)
 ## v8.0.7 (2026-12-09)

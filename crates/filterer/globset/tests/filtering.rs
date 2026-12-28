@@ -443,11 +443,11 @@ async fn glob_middle_double_star() {
 	filterer.file_does_pass("apples/carrots/oranges");
 	filterer.file_does_pass("apples/carrots/cauliflowers/oranges");
 	filterer.file_does_pass("apples/carrots/cauliflowers/artichokes/oranges");
-	filterer.file_doesnt_pass("apples/oranges/bananas");
+	filterer.file_does_pass("apples/oranges/bananas");
 	filterer.dir_does_pass("apples/carrots/oranges");
 	filterer.dir_does_pass("apples/carrots/cauliflowers/oranges");
 	filterer.dir_does_pass("apples/carrots/cauliflowers/artichokes/oranges");
-	filterer.dir_doesnt_pass("apples/oranges/bananas");
+	filterer.dir_does_pass("apples/oranges/bananas");
 }
 
 #[tokio::test]
@@ -458,11 +458,11 @@ async fn glob_double_star_trailing_slash() {
 	filterer.file_doesnt_pass("apples/carrots/oranges");
 	filterer.file_doesnt_pass("apples/carrots/cauliflowers/oranges");
 	filterer.file_doesnt_pass("apples/carrots/cauliflowers/artichokes/oranges");
-	filterer.file_doesnt_pass("apples/oranges/bananas");
+	filterer.file_does_pass("apples/oranges/bananas");
 	filterer.dir_does_pass("apples/carrots/oranges");
 	filterer.dir_does_pass("apples/carrots/cauliflowers/oranges");
 	filterer.dir_does_pass("apples/carrots/cauliflowers/artichokes/oranges");
-	filterer.dir_doesnt_pass("apples/oranges/bananas");
+	filterer.dir_does_pass("apples/oranges/bananas");
 	filterer.unk_doesnt_pass("apples/carrots/oranges");
 	filterer.unk_doesnt_pass("apples/carrots/cauliflowers/oranges");
 	filterer.unk_doesnt_pass("apples/carrots/cauliflowers/artichokes/oranges");
@@ -720,6 +720,83 @@ async fn extensions_and_filters_slash() {
 	filterer.file_does_pass("bar.md");
 	filterer.file_does_pass("qux.css");
 	filterer.file_doesnt_pass("nope.py");
+}
+
+#[tokio::test]
+async fn folder_filter_selects_contents() {
+	for pattern in ["src", "src/"] {
+		let filterer = filt(&[pattern], &[], &[], &[], &[]).await;
+		filterer.dir_does_pass("src");
+		filterer.file_does_pass("src/main.rs");
+		filterer.file_does_pass("src/deep/er/main.rs");
+		filterer.dir_does_pass("src/deep");
+		filterer.file_does_pass("lib/src/main.rs");
+		filterer.file_doesnt_pass("lib/main.rs");
+		filterer.file_doesnt_pass("src.rs");
+	}
+
+	let filterer = filt(&["/src", "lib/sub"], &[], &[], &[], &[]).await;
+	filterer.file_does_pass("src/main.rs");
+	filterer.file_does_pass("lib/sub/main.rs");
+	filterer.file_doesnt_pass("lib/src/main.rs");
+	filterer.file_doesnt_pass("lib/main.rs");
+}
+
+#[tokio::test]
+async fn trailing_wildcard_filter_does_not_select_folder_contents() {
+	let filterer = filt(&["src/*", "/*.d", "[ab]"], &[], &[], &[], &[]).await;
+	filterer.file_does_pass("src/main.rs");
+	filterer.dir_does_pass("src/deep");
+	filterer.file_doesnt_pass("src/deep/main.rs");
+	filterer.dir_does_pass("conf.d");
+	filterer.file_doesnt_pass("conf.d/file");
+	filterer.file_doesnt_pass("a/file");
+
+	let filterer = filt(&["src/*/", "\\[id\\]"], &[], &[], &[], &[]).await;
+	filterer.file_doesnt_pass("src/main.rs");
+	filterer.file_does_pass("src/deep/main.rs");
+	filterer.file_does_pass("[id]/main.rs");
+}
+
+#[tokio::test]
+async fn folder_filter_respects_exclusions() {
+	let filterer = filt(
+		&["src", "!src/gen", "!*.txt", "src/gen/keep"],
+		&["*.tmp"],
+		&[],
+		&[],
+		&[],
+	)
+	.await;
+	filterer.file_does_pass("src/main.rs");
+	filterer.file_doesnt_pass("src/gen/main.rs");
+	filterer.file_does_pass("src/gen/keep/main.rs");
+	filterer.file_doesnt_pass("src/notes.txt");
+	filterer.file_doesnt_pass("src/main.tmp");
+}
+
+#[tokio::test]
+async fn folder_filter_does_not_override_ignore_files() {
+	let mut file = tempfile::NamedTempFile::new().unwrap();
+	file.write_all(b"/build/\n*.foo\n").unwrap();
+	let files = &[file.path().to_path_buf()];
+
+	let filterer = filt(&["build", "src"], &[], &[], &[], files).await;
+	filterer.file_doesnt_pass("build/output");
+	filterer.file_doesnt_pass("src/one.foo");
+	filterer.file_does_pass("src/main.rs");
+}
+
+#[tokio::test]
+async fn folder_filter_does_not_match_the_origin() {
+	let project = tempfile::tempdir().unwrap();
+	let origin = dunce::canonicalize(project.path()).unwrap().join("src");
+	std::fs::create_dir(&origin).unwrap();
+	let filterer = GlobsetFilterer::new(&origin, [("src".to_owned(), None)], [], [], [], [])
+		.await
+		.unwrap();
+	filterer.file_doesnt_pass(origin.join("main.rs").to_str().unwrap());
+	filterer.file_does_pass(origin.join("src/main.rs").to_str().unwrap());
 }
 
 #[tokio::test]
