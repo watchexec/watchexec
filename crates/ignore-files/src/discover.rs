@@ -161,51 +161,18 @@ pub async fn from_origin(
 		.expect("checking well-formedness of IgnoreFilesFromOriginArgs");
 
 	let origin = &args.origin;
-	let mut ignore_files = args
+	let mut ignore_files: Vec<IgnoreFile> = args
 		.explicit_ignores
 		.iter()
+		.rev()
 		.map(|p| IgnoreFile {
 			path: p.clone(),
 			applies_in: Some(origin.clone()),
 			applies_to: None,
 		})
 		.collect();
+	let explicit_count = ignore_files.len();
 	let mut errors = Vec::new();
-
-	match find_file(origin.join(".git/config")).await {
-		Err(err) => errors.push(err),
-		Ok(None) => {}
-		Ok(Some(path)) => match path.parent().map(|path| File::from_git_dir(path.into())) {
-			None => errors.push(Error::new(
-				ErrorKind::Other,
-				"unreachable: .git/config must have a parent",
-			)),
-			Some(Err(err)) => errors.push(Error::new(ErrorKind::Other, err)),
-			Some(Ok(config)) => {
-				let config_excludes = config.value::<GitPath>("core.excludesFile");
-				if let Ok(excludes) = config_excludes {
-					match excludes.interpolate(InterpolateContext {
-						home_dir: env::var("HOME").ok().map(PathBuf::from).as_deref(),
-						..Default::default()
-					}) {
-						Ok(e) => {
-							discover_file(
-								&mut ignore_files,
-								&mut errors,
-								None,
-								Some(ProjectType::Git),
-								e,
-							)
-							.await;
-						}
-						Err(err) => {
-							errors.push(Error::new(ErrorKind::Other, err));
-						}
-					}
-				}
-			}
-		},
-	}
 
 	discover_file(
 		&mut ignore_files,
@@ -242,6 +209,43 @@ pub async fn from_origin(
 		origin.join(".git/info/exclude"),
 	)
 	.await;
+
+	match find_file(origin.join(".git/config")).await {
+		Err(err) => errors.push(err),
+		Ok(None) => {}
+		Ok(Some(path)) => match path.parent().map(|path| File::from_git_dir(path.into())) {
+			None => errors.push(Error::new(
+				ErrorKind::Other,
+				"unreachable: .git/config must have a parent",
+			)),
+			Some(Err(err)) => errors.push(Error::new(ErrorKind::Other, err)),
+			Some(Ok(config)) => {
+				let config_excludes = config.value::<GitPath>("core.excludesFile");
+				if let Ok(excludes) = config_excludes {
+					match excludes.interpolate(InterpolateContext {
+						home_dir: env::var("HOME").ok().map(PathBuf::from).as_deref(),
+						..Default::default()
+					}) {
+						Ok(e) => {
+							discover_file(
+								&mut ignore_files,
+								&mut errors,
+								None,
+								Some(ProjectType::Git),
+								e,
+							)
+							.await;
+						}
+						Err(err) => {
+							errors.push(Error::new(ErrorKind::Other, err));
+						}
+					}
+				}
+			}
+		},
+	}
+
+	let repo_excludes_end = ignore_files.len();
 
 	trace!("visiting child directories for ignore files");
 	match DirTourist::new(origin, &ignore_files, &args.explicit_watches).await {
@@ -302,6 +306,11 @@ pub async fn from_origin(
 		}
 	}
 
+	// Move repo-level VCS excludes behind per-directory files so .gitignore overrides
+	// .git/info/exclude (git order) and .ignore overrides both. They were discovered first so
+	// DirTourist still prunes directories ignored by them while walking.
+	ignore_files[explicit_count..].rotate_left(repo_excludes_end - explicit_count);
+
 	(ignore_files, errors)
 }
 
@@ -329,6 +338,50 @@ pub async fn from_origin(
 pub async fn from_environment(appname: Option<&str>) -> (Vec<IgnoreFile>, Vec<Error>) {
 	let mut files = Vec::new();
 	let mut errors = Vec::new();
+
+	if let Some(name) = appname {
+		let mut wgis = Vec::with_capacity(4);
+		if let Ok(home) = env::var("XDG_CONFIG_HOME") {
+			wgis.push(Path::new(&home).join(format!("{name}/ignore")));
+		}
+		if let Ok(home) = env::var("APPDATA") {
+			wgis.push(Path::new(&home).join(format!("{name}/ignore")));
+		}
+		if let Ok(home) = env::var("USERPROFILE") {
+			wgis.push(Path::new(&home).join(format!(".{name}/ignore")));
+		}
+		if let Ok(home) = env::var("HOME") {
+			wgis.push(Path::new(&home).join(format!(".{name}/ignore")));
+		}
+
+		for path in wgis {
+			if discover_file(&mut files, &mut errors, None, None, path).await {
+				break;
+			}
+		}
+	}
+
+	let mut bzrs = Vec::with_capacity(5);
+	if let Ok(home) = env::var("APPDATA") {
+		bzrs.push(Path::new(&home).join("Bazzar/2.0/ignore"));
+	}
+	if let Ok(home) = env::var("HOME") {
+		bzrs.push(Path::new(&home).join(".bazarr/ignore"));
+	}
+
+	for path in bzrs {
+		if discover_file(
+			&mut files,
+			&mut errors,
+			None,
+			Some(ProjectType::Bazaar),
+			path,
+		)
+		.await
+		{
+			break;
+		}
+	}
 
 	let mut found_git_global = false;
 	match File::from_environment_overrides().and_then(|mut env| {
@@ -374,50 +427,6 @@ pub async fn from_environment(appname: Option<&str>) -> (Vec<IgnoreFile>, Vec<Er
 
 		for path in tries {
 			if discover_file(&mut files, &mut errors, None, Some(ProjectType::Git), path).await {
-				break;
-			}
-		}
-	}
-
-	let mut bzrs = Vec::with_capacity(5);
-	if let Ok(home) = env::var("APPDATA") {
-		bzrs.push(Path::new(&home).join("Bazzar/2.0/ignore"));
-	}
-	if let Ok(home) = env::var("HOME") {
-		bzrs.push(Path::new(&home).join(".bazarr/ignore"));
-	}
-
-	for path in bzrs {
-		if discover_file(
-			&mut files,
-			&mut errors,
-			None,
-			Some(ProjectType::Bazaar),
-			path,
-		)
-		.await
-		{
-			break;
-		}
-	}
-
-	if let Some(name) = appname {
-		let mut wgis = Vec::with_capacity(4);
-		if let Ok(home) = env::var("XDG_CONFIG_HOME") {
-			wgis.push(Path::new(&home).join(format!("{name}/ignore")));
-		}
-		if let Ok(home) = env::var("APPDATA") {
-			wgis.push(Path::new(&home).join(format!("{name}/ignore")));
-		}
-		if let Ok(home) = env::var("USERPROFILE") {
-			wgis.push(Path::new(&home).join(format!(".{name}/ignore")));
-		}
-		if let Ok(home) = env::var("HOME") {
-			wgis.push(Path::new(&home).join(format!(".{name}/ignore")));
-		}
-
-		for path in wgis {
-			if discover_file(&mut files, &mut errors, None, None, path).await {
 				break;
 			}
 		}

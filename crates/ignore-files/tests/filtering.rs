@@ -272,15 +272,113 @@ async fn discovery_order_decides_precedence() {
 	let dir = TempDir::new("discovery");
 	let root = &dir.0;
 	std::fs::create_dir_all(root.join(".git/info")).unwrap();
-	std::fs::write(root.join(".git/info/exclude"), "*.log\n").unwrap();
-	std::fs::write(root.join(".ignore"), "*.tmp\n").unwrap();
-	std::fs::write(root.join(".gitignore"), "!keep.log\n!keep.tmp\n").unwrap();
+	std::fs::write(root.join(".git/info/exclude"), "*.log\n*.tmp\n").unwrap();
+	std::fs::write(root.join(".gitignore"), "!keep.log\n*.tmp\n").unwrap();
+	std::fs::write(root.join(".ignore"), "!keep.tmp\n").unwrap();
 
 	let (files, errors) = ignore_files::from_origin(root.as_path()).await;
 	assert!(errors.is_empty(), "{errors:?}");
 
-	// Both come before .gitignore in discovery order, so its negations don't override them.
+	// .ignore > .gitignore > .git/info/exclude at the same directory scope.
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_does_pass(root.join("keep.log").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("other.log").to_str().unwrap());
+	filter.file_does_pass(root.join("keep.tmp").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("other.tmp").to_str().unwrap());
+}
+
+#[tokio::test]
+async fn explicit_ignore_files_follow_ripgrep_order() {
+	let dir = TempDir::new("explicit-order");
+	let root = &dir.0;
+	let first = root.join("first.ignore");
+	let second = root.join("second.ignore");
+	std::fs::write(&first, "*.log\n").unwrap();
+	std::fs::write(&second, "!keep.log\n").unwrap();
+
+	let args = ignore_files::IgnoreFilesFromOriginArgs::new(
+		root,
+		vec![],
+		vec![first.clone(), second.clone()],
+	)
+	.unwrap();
+	let (files, errors) = ignore_files::from_origin(args).await;
+	assert!(errors.is_empty(), "{errors:?}");
+	assert_eq!(files[0].path, second);
+	assert_eq!(files[1].path, first);
+
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_does_pass(root.join("keep.log").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("other.log").to_str().unwrap());
+
+	// Reversing the order reverses precedence: the last flag (first) wins.
+	let args =
+		ignore_files::IgnoreFilesFromOriginArgs::new(root, vec![], vec![second, first]).unwrap();
+	let (files, errors) = ignore_files::from_origin(args).await;
+	assert!(errors.is_empty(), "{errors:?}");
+
 	let filter = filt(root.to_str().unwrap(), &files).await;
 	filter.file_doesnt_pass(root.join("keep.log").to_str().unwrap());
-	filter.file_doesnt_pass(root.join("keep.tmp").to_str().unwrap());
+}
+
+#[tokio::test]
+async fn from_environment_prefers_app_ignore_over_git() {
+	struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+	impl EnvGuard {
+		fn set(vars: &[(&'static str, &std::ffi::OsStr)]) -> Self {
+			let prev = vars
+				.iter()
+				.map(|(key, val)| {
+					let old = std::env::var_os(key);
+					std::env::set_var(key, val);
+					(*key, old)
+				})
+				.collect();
+			Self(prev)
+		}
+	}
+
+	impl Drop for EnvGuard {
+		fn drop(&mut self) {
+			for (key, old) in self.0.drain(..).rev() {
+				match old {
+					Some(v) => std::env::set_var(key, v),
+					None => std::env::remove_var(key),
+				}
+			}
+		}
+	}
+
+	let dir = TempDir::new("env-order");
+	let xdg = dir.0.join("xdg");
+	let git_ignore = xdg.join("git/ignore");
+	let app_ignore = xdg.join("watchexec/ignore");
+	let empty_git_config = dir.0.join("empty.gitconfig");
+	std::fs::create_dir_all(git_ignore.parent().unwrap()).unwrap();
+	std::fs::create_dir_all(app_ignore.parent().unwrap()).unwrap();
+	std::fs::write(&git_ignore, "*.log\n").unwrap();
+	std::fs::write(&app_ignore, "!keep.log\n").unwrap();
+	std::fs::write(&empty_git_config, "").unwrap();
+
+	let _env = EnvGuard::set(&[
+		("XDG_CONFIG_HOME", xdg.as_os_str()),
+		("GIT_CONFIG_GLOBAL", empty_git_config.as_os_str()),
+		("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+	]);
+
+	let (files, errors) = ignore_files::from_environment(Some("watchexec")).await;
+	drop(_env);
+
+	assert!(errors.is_empty(), "{errors:?}");
+	let app_pos = files.iter().position(|f| f.path == app_ignore);
+	let git_pos = files.iter().position(|f| f.path == git_ignore);
+	assert!(
+		app_pos.is_some() && git_pos.is_some() && app_pos < git_pos,
+		"expected app ignore before git ignore, got: {files:?}"
+	);
+
+	let filter = filt(dir.0.to_str().unwrap(), &files).await;
+	filter.file_does_pass(dir.0.join("keep.log").to_str().unwrap());
+	filter.file_doesnt_pass(dir.0.join("other.log").to_str().unwrap());
 }

@@ -321,6 +321,148 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn later_ignore_file_flag_overrides_earlier() {
+		let dir = tempfile::tempdir().unwrap();
+		let origin = dunce::canonicalize(dir.path()).unwrap();
+		std::fs::write(origin.join("first.ignore"), "*.log\n").unwrap();
+		std::fs::write(origin.join("second.ignore"), "!keep.log\n").unwrap();
+
+		for extra in [
+			vec![],
+			vec!["--no-discover-ignore"],
+			vec!["--no-project-ignore"],
+		] {
+			let mut argv = vec!["watchexec"];
+			argv.extend(extra.iter().copied());
+			argv.extend([
+				"--ignore-file",
+				"first.ignore",
+				"--ignore-file",
+				"second.ignore",
+				"true",
+			]);
+			let mut args = Args::parse_from(argv);
+			args.command.workdir = Some(origin.clone());
+			args.filtering.project_origin = Some(origin.clone());
+			args.filtering.normalise(&args.command).await.unwrap();
+			let filterer = WatchexecFilterer::new(&args).await.unwrap();
+			let accepts = |name| {
+				filterer
+					.check_event(
+						&Event {
+							tags: vec![Tag::Path {
+								path: origin.join(name),
+								file_type: Some(FileType::File),
+							}],
+							metadata: Default::default(),
+						},
+						Priority::Normal,
+					)
+					.unwrap()
+			};
+
+			assert!(
+				accepts("keep.log"),
+				"later --ignore-file should override earlier ({extra:?})"
+			);
+			assert!(
+				!accepts("other.log"),
+				"earlier --ignore-file should still apply ({extra:?})"
+			);
+		}
+	}
+
+	#[tokio::test]
+	async fn project_git_excludes_file_loses_to_app_ignore() {
+		struct EnvGuard(Vec<(&'static str, Option<OsString>)>);
+
+		impl EnvGuard {
+			fn set(vars: &[(&'static str, &std::ffi::OsStr)]) -> Self {
+				let prev = vars
+					.iter()
+					.map(|(key, val)| {
+						let old = std::env::var_os(key);
+						std::env::set_var(key, val);
+						(*key, old)
+					})
+					.collect();
+				Self(prev)
+			}
+		}
+
+		impl Drop for EnvGuard {
+			fn drop(&mut self) {
+				for (key, old) in self.0.drain(..).rev() {
+					match old {
+						Some(v) => std::env::set_var(key, v),
+						None => std::env::remove_var(key),
+					}
+				}
+			}
+		}
+
+		let dir = tempfile::tempdir().unwrap();
+		let origin = dunce::canonicalize(dir.path()).unwrap();
+		let git_dir = origin.join(".git");
+		let project_excludes = origin.join("project.excludes");
+		let xdg = origin.join("xdg");
+		let app_ignore = xdg.join("watchexec/ignore");
+		let empty_git_config = origin.join("empty.gitconfig");
+
+		std::fs::create_dir_all(&git_dir).unwrap();
+		std::fs::create_dir_all(app_ignore.parent().unwrap()).unwrap();
+		std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+		std::fs::write(&project_excludes, "*.log\n").unwrap();
+		std::fs::write(
+			git_dir.join("config"),
+			format!(
+				"[core]\n\texcludesFile = {}\n",
+				project_excludes.to_string_lossy().replace('\\', "/")
+			),
+		)
+		.unwrap();
+		std::fs::write(&app_ignore, "!keep.log\n").unwrap();
+		std::fs::write(&empty_git_config, "").unwrap();
+
+		let _env = EnvGuard::set(&[
+			("XDG_CONFIG_HOME", xdg.as_os_str()),
+			("GIT_CONFIG_GLOBAL", empty_git_config.as_os_str()),
+			("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+		]);
+
+		let mut args = Args::parse_from(["watchexec", "true"]);
+		args.command.workdir = Some(origin.clone());
+		args.filtering.project_origin = Some(origin.clone());
+		args.filtering.normalise(&args.command).await.unwrap();
+		let filterer = WatchexecFilterer::new(&args).await.unwrap();
+		drop(_env);
+
+		let accepts = |name| {
+			filterer
+				.check_event(
+					&Event {
+						tags: vec![Tag::Path {
+							path: origin.join(name),
+							file_type: Some(FileType::File),
+						}],
+						metadata: Default::default(),
+					},
+					Priority::Normal,
+				)
+				.unwrap()
+		};
+
+		assert!(
+			accepts("keep.log"),
+			"watchexec app ignore should override project core.excludesFile"
+		);
+		assert!(
+			!accepts("other.log"),
+			"project core.excludesFile should still apply"
+		);
+	}
+
+	#[tokio::test]
 	async fn an_extension_after_a_comma_and_a_space_still_matches() {
 		let origin = dunce::canonicalize(".").unwrap();
 		// `-e "rs, txt"` is split on the comma only

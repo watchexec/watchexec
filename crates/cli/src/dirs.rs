@@ -166,6 +166,7 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 	});
 	if args.filtering.no_discover_ignore {
 		return Ok(explicit_ignores
+			.rev()
 			.map(|path| IgnoreFile {
 				path,
 				applies_in: Some(origin.clone()),
@@ -176,6 +177,7 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 
 	let vcs_types = vcs_types(&origin).await;
 	let mut skip_git_global_excludes = false;
+	let mut project_git_global_excludes = Vec::new();
 
 	let mut ignores = if args.filtering.no_project_ignore {
 		Vec::new()
@@ -198,24 +200,29 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 		debug!(?ignores, "discovered ignore files from project origin");
 
 		if !vcs_types.is_empty() {
-			ignores = ignores
-				.into_iter()
-				.filter(|ig| match ig.applies_to {
-					Some(pt) if pt.is_vcs() => vcs_types.contains(&pt),
-					_ => true,
-				})
-				.inspect(|ig| {
-					if let IgnoreFile {
+			let mut filtered = Vec::with_capacity(ignores.len());
+			for ig in ignores {
+				if let Some(pt) = ig.applies_to {
+					if pt.is_vcs() && !vcs_types.contains(&pt) {
+						continue;
+					}
+				}
+				if matches!(
+					ig,
+					IgnoreFile {
 						applies_to: Some(ProjectType::Git),
 						applies_in: None,
 						..
-					} = ig
-					{
-						warn!("project git config overrides the global excludes");
-						skip_git_global_excludes = true;
 					}
-				})
-				.collect::<Vec<_>>();
+				) {
+					warn!("project git config overrides the global excludes");
+					skip_git_global_excludes = true;
+					project_git_global_excludes.push(ig);
+				} else {
+					filtered.push(ig);
+				}
+			}
+			ignores = filtered;
 			debug!(?ignores, "filtered ignores to only those for project vcs");
 		}
 
@@ -254,29 +261,36 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 		global_ignores
 	};
 
-	ignores.extend(global_ignores.into_iter().filter(|ig| match ig.applies_to {
-		Some(pt) if pt.is_vcs() => vcs_types.contains(&pt),
-		_ => true,
-	}));
-	debug!(
-		?ignores,
-		?vcs_types,
-		"combined and applied overall vcs filter over ignores"
+	ignores.extend(
+		args.filtering
+			.ignore_files
+			.iter()
+			.rev()
+			.map(|ig| IgnoreFile {
+				applies_to: None,
+				applies_in: None,
+				path: if ig.exists() {
+					ig.clone()
+				} else {
+					origin.join(ig)
+				},
+			}),
 	);
-
-	ignores.extend(args.filtering.ignore_files.iter().map(|ig| IgnoreFile {
-		applies_to: None,
-		applies_in: None,
-		path: if ig.exists() {
-			ig.clone()
-		} else {
-			origin.join(ig)
-		},
-	}));
 	debug!(
 		?ignores,
 		?args.filtering.ignore_files,
 		"combined with ignore files from command line / env"
+	);
+
+	ignores.extend(global_ignores.into_iter().filter(|ig| match ig.applies_to {
+		Some(pt) if pt.is_vcs() => vcs_types.contains(&pt),
+		_ => true,
+	}));
+	ignores.extend(project_git_global_excludes);
+	debug!(
+		?ignores,
+		?vcs_types,
+		"combined and applied overall vcs filter over ignores"
 	);
 
 	if args.filtering.no_project_ignore {
