@@ -7,6 +7,7 @@ use std::{
 	fs::File,
 	io::{IsTerminal, Write},
 	iter::once,
+	mem::take,
 	path::Path,
 	process::{ExitCode, Stdio},
 	sync::{
@@ -299,6 +300,8 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 	);
 
 	let queued = Arc::new(AtomicBool::new(false));
+	// In the queue mode, events that no run has been told about yet.
+	let untold = Arc::new(Mutex::new(Vec::<Event>::new()));
 	let quit_again = Arc::new(AtomicU8::new(0));
 	let paused = Arc::new(AtomicBool::new(false));
 	let should_quit = Arc::new(AtomicBool::new(false));
@@ -310,6 +313,7 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 		let command = command.clone();
 		let state = state.clone();
 		let queued = queued.clone();
+		let untold = untold.clone();
 		let quit_again = quit_again.clone();
 		let paused = paused.clone();
 		let should_quit = should_quit.clone();
@@ -334,11 +338,18 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 				let events = action.events.clone();
 				job.set_spawn_hook({
 					let state = state.clone();
+					let untold = untold.clone();
 					let initial_display = initial_display.clone();
 					move |command, _| {
 						let add_envs = add_envs.clone();
 						let state = state.clone();
-						let events = events.clone();
+						// A queued run stands for every action since the last one started.
+						let untold = take(&mut *untold.lock().unwrap());
+						let events = if untold.is_empty() {
+							events.clone()
+						} else {
+							untold.into()
+						};
 
 						if let Some(ref workdir) = workdir.as_ref() {
 							debug!(?workdir, "set command workdir");
@@ -651,6 +662,10 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 				show_events();
 				state.rerun_timer.cancel();
 
+				if matches!(on_busy, OnBusyUpdate::Queue) {
+					untold.lock().unwrap().extend(action.events.iter().cloned());
+				}
+
 				if let Some(delay) = delay_run {
 					trace!("delaying run by sleeping inside the job");
 					job.run_async(move |_| {
@@ -741,7 +756,10 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 												async move {
 													trace!("waiting for job to finish");
 													job.to_wait().await;
-													trace!("job finished, starting queued");
+													// Before it starts, as a change after that needs another run.
+													trace!("job finished, resetting queued state");
+													queued.store(false, Ordering::SeqCst);
+													trace!("starting queued");
 													job.start();
 													job.run({
 														let should_quit = should_quit.clone();
@@ -760,8 +778,6 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 														}
 													})
 													.await;
-													trace!("resetting queued state");
-													queued.store(false, Ordering::SeqCst);
 												}
 											});
 										}
