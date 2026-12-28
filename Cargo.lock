@@ -304,6 +304,9 @@ name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "c-gull"
@@ -468,7 +471,7 @@ checksum = "6f0873678b67559c4f810ba0679800f067638dc103ccb676ebc1a7d8aee7fb10"
 dependencies = [
  "nix 0.32.0",
  "terminfo",
- "thiserror",
+ "thiserror 2.0.27",
  "which",
  "windows-sys 0.101.0",
 ]
@@ -646,7 +649,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71958f69fb2de856c5dd51ac9377e986ca1aa5919f931bf5395a807277f889a0"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -854,6 +857,12 @@ dependencies = [
 
 [[package]]
 name = "futures"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a471a38ef8ed83cd6e40aa59c1ffe17db6855c18e3604d9c4ed8c08ebc28678"
+
+[[package]]
+name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
@@ -942,12 +951,14 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures 0.1.31",
  "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
  "futures-sink",
  "futures-task",
+ "libc",
  "memchr",
  "pin-project-lite",
  "slab",
@@ -1269,7 +1280,7 @@ dependencies = [
  "indexmap",
  "slab",
  "tokio",
- "tokio-util",
+ "tokio-util 0.7.20",
  "tracing",
 ]
 
@@ -1557,14 +1568,14 @@ name = "ignore-files"
 version = "3.0.10"
 dependencies = [
  "dunce",
- "futures",
+ "futures 0.3.34",
  "gix-config",
  "ignore",
  "miette",
  "normalize-path",
  "project-origins",
  "radix_trie",
- "thiserror",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1922,6 +1933,12 @@ dependencies = [
  "time",
  "uuid",
 ]
+
+[[package]]
+name = "maplit"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "matchers"
@@ -2418,7 +2435,7 @@ checksum = "51c83a25a484a726b9f20ca9098d12ff32e429b5a37193a63b9308f141b25360"
 dependencies = [
  "nix 0.31.4",
  "signal-hook",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2510,7 +2527,7 @@ version = "11.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a09c5e166b18572c1a5a18ba88b6626bb6c869fb63f1f20da7246b173e9e140"
 dependencies = [
- "futures",
+ "futures 0.3.34",
  "indexmap",
  "nix 0.32.0",
  "tokio",
@@ -2530,7 +2547,7 @@ dependencies = [
 name = "project-origins"
 version = "1.4.6"
 dependencies = [
- "futures",
+ "futures 0.3.34",
  "miette",
  "tokio",
  "tokio-stream",
@@ -2705,7 +2722,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2857,6 +2874,30 @@ checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
+]
+
+[[package]]
+name = "serde_bser"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a56b4bcc15e42e5b5ae16c6f75582bef80d36c6ffe2c03b1b5317754b38f8717"
+dependencies = [
+ "anyhow",
+ "byteorder",
+ "bytes",
+ "serde",
+ "serde_bytes",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "serde_bytes"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -3112,7 +3153,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f37a6c354fd28fc9e322ed9bd47e3959576dad28c9d58ea1cf888cce1c7ccb36"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.27",
  "windows 0.62.2",
  "windows-version",
 ]
@@ -3180,11 +3221,31 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.27",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3296,6 +3357,22 @@ dependencies = [
 
 [[package]]
 name = "tokio-util"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36943ee01a6d67977dd3f84a5a1d2efeb4ada3a1ae771cadfaa535d9d9fc6507"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-io",
+ "futures-sink",
+ "log",
+ "pin-project-lite",
+ "slab",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
@@ -3370,7 +3447,7 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-stream",
- "tokio-util",
+ "tokio-util 0.7.20",
  "tower",
  "tower-layer",
  "tower-service",
@@ -3401,7 +3478,7 @@ dependencies = [
  "slab",
  "sync_wrapper",
  "tokio",
- "tokio-util",
+ "tokio-util 0.7.20",
  "tower-layer",
  "tower-service",
  "tracing",
@@ -3439,7 +3516,7 @@ checksum = "56e3fe0775abb70cbc66b077673efaa6dcaaf562728ff553d61e82537737a554"
 dependencies = [
  "crossbeam-channel",
  "symlink",
- "thiserror",
+ "thiserror 2.0.27",
  "time",
  "tracing-subscriber",
 ]
@@ -3759,20 +3836,22 @@ version = "8.5.1"
 dependencies = [
  "async-priority-channel",
  "atomic-take",
- "futures",
+ "futures 0.3.34",
  "libc",
  "miette",
  "nix 0.32.0",
  "normalize-path",
  "notify",
+ "serde",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "watchexec-events",
  "watchexec-signals",
  "watchexec-supervisor",
+ "watchman_client",
  "windows-sys 0.101.0",
 ]
 
@@ -3795,7 +3874,7 @@ dependencies = [
  "dunce",
  "embed-resource",
  "eyra",
- "futures",
+ "futures 0.3.34",
  "humantime",
  "ignore-files",
  "jaq-core",
@@ -3876,7 +3955,7 @@ dependencies = [
  "miette",
  "nix 0.32.0",
  "serde",
- "thiserror",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3884,13 +3963,31 @@ name = "watchexec-supervisor"
 version = "6.0.2"
 dependencies = [
  "boxcar",
- "futures",
+ "futures 0.3.34",
  "nix 0.32.0",
  "process-wrap",
  "tokio",
  "tracing",
  "watchexec-events",
  "watchexec-signals",
+]
+
+[[package]]
+name = "watchman_client"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88bc4c9bb443a7aae10d4fa7807bffc397805315e2305288c90c80e2f66cfb52"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "futures 0.3.34",
+ "maplit",
+ "serde",
+ "serde_bser",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-util 0.6.10",
+ "winapi",
 ]
 
 [[package]]

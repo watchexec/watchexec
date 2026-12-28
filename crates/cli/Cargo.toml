@@ -154,6 +154,9 @@ pid1 = ["dep:pid1"]
 ## Enables logging for PID1 handling.
 pid1-withlog = ["pid1"]
 
+## Enables '--watchman', to use a Watchman server.
+watchman = ["watchexec/watchman"]
+
 ## For debugging only: enables the Tokio Console.
 dev-console = ["dep:console-subscriber"]
 

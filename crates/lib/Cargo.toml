@@ -59,6 +59,19 @@ libc = "0.2.74"
 version = ">= 0.59.0, < 0.102.0"
 features = ["Win32_System_Console", "Win32_Foundation"]
 
+[dependencies.serde]
+version = "1.0.183"
+features = ["derive"]
+optional = true
+
+[dependencies.watchman_client]
+version = "0.9.0"
+optional = true
+
+[features]
+## Adds a watcher which uses a Watchman server.
+watchman = ["dep:serde", "dep:watchman_client"]
+
 [dev-dependencies]
 tempfile = "3.16.0"
 tokio = { version = "1.33.0", features = ["macros", "time"] }

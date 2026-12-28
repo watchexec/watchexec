@@ -229,6 +229,19 @@ pub struct EventsArgs {
 	)]
 	pub poll: Option<PollInterval>,
 
+	/// Get filesystem changes from Watchman
+	///
+	/// Uses a Watchman server, which is started if needed, instead of the operating system. The
+	/// 'watchman' program has to be installed. Renames are reported as creations and removals.
+	#[cfg(feature = "watchman")]
+	#[arg(
+		long,
+		help_heading = OPTSET_EVENTS,
+		conflicts_with = "poll",
+		display_order = 161,
+	)]
+	pub watchman: bool,
+
 	/// Re-run the command if it hasn't run for this long
 	///
 	/// This is for commands which also depend on something that can't be watched, such as the time or

@@ -140,6 +140,10 @@ pub(super) fn create_notify(
 	options: WatcherOptions,
 	handler: impl notify::EventHandler,
 ) -> notify::Result<Box<dyn Backend>> {
+	#[cfg(feature = "watchman")]
+	if kind == Watcher::Watchman {
+		return super::watchman::Watchman::new(handler).map(|backend| Box::new(backend) as _);
+	}
 	create_notify_for_recommended(
 		kind,
 		<notify::RecommendedWatcher as notify::Watcher>::kind(),
@@ -182,6 +186,8 @@ fn notify_config(kind: Watcher, options: WatcherOptions) -> notify::Config {
 	match kind {
 		Watcher::Native => config,
 		Watcher::Poll(delay) => config.with_poll_interval(delay),
+		#[cfg(feature = "watchman")]
+		Watcher::Watchman => config,
 	}
 }
 

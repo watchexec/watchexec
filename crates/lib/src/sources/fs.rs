@@ -18,6 +18,8 @@
 
 mod backend;
 mod recursor;
+#[cfg(feature = "watchman")]
+mod watchman;
 
 use std::{
 	collections::{hash_map::RandomState, HashMap, HashSet, VecDeque},
@@ -74,6 +76,14 @@ pub enum Watcher {
 
 	/// Notify’s [poll watcher][notify::PollWatcher] with a custom interval.
 	Poll(Duration),
+
+	/// Ask a [Watchman](https://facebook.github.io/watchman/) server, which is started if needed.
+	///
+	/// Its events don't tell renames from other changes. Directories are not pruned with
+	/// [`Filterer::check_dir`], as other programs may share the same watches: use Watchman's own
+	/// configuration for that.
+	#[cfg(feature = "watchman")]
+	Watchman,
 }
 
 impl Watcher {
@@ -102,6 +112,9 @@ impl Watcher {
 				_ => recommended,
 			},
 			Self::Poll(_) => notify::WatcherKind::PollWatcher,
+			// Not one of Notify's, and it handles recursion by itself.
+			#[cfg(feature = "watchman")]
+			Self::Watchman => notify::WatcherKind::NullWatcher,
 		}
 	}
 

@@ -201,6 +201,10 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 	if let Some(interval) = args.events.poll {
 		config.file_watcher(Watcher::Poll(interval.0));
 	}
+	#[cfg(feature = "watchman")]
+	if args.events.watchman {
+		config.file_watcher(Watcher::Watchman);
+	}
 
 	if args.filtering.no_follow_symlinks {
 		config.follow_symlinks(false);
