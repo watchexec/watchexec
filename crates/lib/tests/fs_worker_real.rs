@@ -860,6 +860,29 @@ async fn a_burst_larger_than_the_event_channel_is_reported_in_full() {
 	}
 }
 
+// The file has no native event if it's created before Watchexec watches the new directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_created_with_their_directory_are_reported() {
+	for case in managed_watcher_cases() {
+		let temp = make_tempdir(case, "new-directory-files");
+		let mut harness =
+			FsHarness::start(case, vec![WatchedPath::recursive(temp.path())], true, ()).await;
+		for index in 0..10 {
+			let directory = temp.path().join(format!("new-{index}/nested"));
+			std::fs::create_dir_all(&directory).expect("create nested directories");
+			let file = directory.join("file");
+			write_file(&file, "content");
+			harness
+				.wait_for_any_path(
+					std::slice::from_ref(&file),
+					"creating a file with its directory",
+				)
+				.await;
+		}
+		harness.shutdown().await;
+	}
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_root_is_reacquired_after_delete_and_recreate() {
 	for case in managed_watcher_cases() {

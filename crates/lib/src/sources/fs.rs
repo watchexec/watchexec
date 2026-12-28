@@ -680,6 +680,22 @@ impl WorkerState {
 		message.topology_sequence <= self.processed_topology && !self.recursor_has_work()
 	}
 
+	/// The event for a change which the recursor found.
+	fn found_change(&self, path: PathBuf, kind: EventKind) -> OrdinaryMessage {
+		OrdinaryMessage {
+			// Events from a later generation retire the retained ones, but events from those may
+			// still be on their way.
+			generation: self
+				.retained_generations
+				.iter()
+				.copied()
+				.min()
+				.unwrap_or(self.generation),
+			topology_sequence: self.processed_topology,
+			event: notify::Event::new(kind).add_path(path),
+		}
+	}
+
 	fn handle_ordinary(&mut self, message: OrdinaryMessage, errors: &mut VecDeque<RuntimeError>) {
 		self.retained_generations
 			.retain(|generation| *generation >= message.generation);
@@ -847,6 +863,13 @@ async fn run_worker(
 			progressed = true;
 			if let Some(paths) = state.initial_paths.as_mut() {
 				paths.extend(step.initial_paths);
+			}
+			for (path, kind) in step.changes {
+				// If there's also a native event, the backlog merges them.
+				let message = state.found_change(path, kind);
+				if state.wants(&message) {
+					backlog.push(message);
+				}
 			}
 			runtime_errors.extend(step.errors);
 			if step.rebuild_backend {
@@ -1660,6 +1683,8 @@ mod tests {
 				let directory = tempfile::tempdir().unwrap();
 				let existing = directory.path().join("existing");
 				std::fs::write(&existing, "existing").unwrap();
+				// Let the filesystem clock tick, so that the file predates the walk.
+				tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 				let (events, event_rx) = priority::bounded(16);
 				let event_rx = Arc::new(event_rx);
 				let snapshot_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
