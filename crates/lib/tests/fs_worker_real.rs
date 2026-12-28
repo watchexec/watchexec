@@ -732,6 +732,51 @@ async fn events_that_fail_the_first_check_are_not_queued() {
 	}
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn access_events_can_be_turned_off_and_on() {
+	let is_access = |event: &Event| {
+		event
+			.tags
+			.iter()
+			.any(|tag| matches!(tag, Tag::FileEventKind(EventKind::Access(_))))
+	};
+	for case in managed_watcher_cases() {
+		if !matches!(case.watcher, Watcher::Native) {
+			continue;
+		}
+		let temp = make_tempdir(case, "access");
+		let config = Config::default();
+		config.fs_access_events(false);
+		let mut harness = FsHarness::start_with_config(
+			case,
+			vec![WatchedPath::recursive(temp.path())],
+			true,
+			(),
+			config,
+		)
+		.await;
+
+		let file = temp.path().join("file");
+		write_file(&file, "content");
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+		let mut received = 0;
+		while let Ok((event, _)) = harness.events.try_recv() {
+			assert!(!is_access(&event), "{event:?}");
+			received += 1;
+		}
+		assert!(received > 0, "changes are still reported");
+
+		harness.config.fs_access_events(true);
+		tokio::time::sleep(QUIET_TIMEOUT).await;
+		write_file(&file, "more");
+		harness
+			.wait_for_any_path_matching(std::slice::from_ref(&file), is_access, "writing a file")
+			.await;
+		harness.shutdown().await;
+	}
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_burst_larger_than_the_event_channel_is_reported_in_full() {
 	for case in managed_watcher_cases() {

@@ -124,6 +124,14 @@ pub struct Config {
 	/// hierarchy.
 	pub follow_symlinks: Changeable<bool>,
 
+	/// Whether to report files being opened, and closed after writing, where that's supported.
+	///
+	/// These are most of the events for a file that is written, so if they aren't of use, disabling
+	/// this makes large bursts of changes much cheaper. Changes are reported either way.
+	///
+	/// Default is true.
+	pub fs_access_events: Changeable<bool>,
+
 	/// Listen for Unix job-control signals (`SIGTSTP` and `SIGCONT`).
 	///
 	/// This is disabled by default because installing a `SIGTSTP` listener suppresses the operating
@@ -193,6 +201,7 @@ impl Default for Config {
 			pathset: Default::default(),
 			file_watcher: Default::default(),
 			follow_symlinks: Changeable::new(true),
+			fs_access_events: Changeable::new(true),
 			signal_job_control: false,
 			keyboard_events: Default::default(),
 			throttle: Changeable::new(Duration::from_millis(50)),
@@ -295,6 +304,13 @@ impl Config {
 	pub fn follow_symlinks(&self, follow: bool) -> &Self {
 		debug!(?follow, "Config: follow symlinks");
 		self.follow_symlinks.replace(follow);
+		self.signal_change()
+	}
+
+	/// Set whether files being opened and closed is reported.
+	pub fn fs_access_events(&self, enable: bool) -> &Self {
+		debug!(?enable, "Config: filesystem access events");
+		self.fs_access_events.replace(enable);
 		self.signal_change()
 	}
 

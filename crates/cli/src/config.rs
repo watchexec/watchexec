@@ -41,6 +41,7 @@ use crate::{
 	args::{
 		command::{EnvVar, WrapMode},
 		events::{EmitEvents, OnBusyUpdate, SignalMapping},
+		filtering::FsEvent,
 		output::{ClearMode, ColourMode, NotifyMode},
 		Args,
 	},
@@ -187,6 +188,7 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 	if args.filtering.no_follow_symlinks {
 		config.follow_symlinks(false);
 	}
+	config.fs_access_events(args.filtering.filter_fs_events.contains(&FsEvent::Access));
 
 	let once = args.once;
 	let clear = args.output.screen_clear;

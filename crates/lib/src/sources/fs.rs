@@ -49,7 +49,7 @@ use crate::{
 };
 
 use self::{
-	backend::{classify_resource_error, create_notify, Backend},
+	backend::{classify_resource_error, create_notify, Backend, WatcherOptions},
 	recursor::{FsScanner, Recursor},
 };
 
@@ -79,10 +79,10 @@ pub enum Watcher {
 impl Watcher {
 	fn create(
 		self,
-		follow_symlinks: bool,
+		options: WatcherOptions,
 		f: impl notify::EventHandler,
 	) -> Result<Box<dyn Backend>, CriticalError> {
-		create_notify(self, follow_symlinks, f).map_err(|error| CriticalError::FsWatcherInit {
+		create_notify(self, options, f).map_err(|error| CriticalError::FsWatcherInit {
 			kind: self,
 			err: match classify_resource_error(&error) {
 				Some(resource) => resource.into_fs_error(error),
@@ -328,7 +328,7 @@ fn dispatch_callback_event(
 struct AppliedConfig {
 	pathset: HashSet<WatchedPath>,
 	watcher: Watcher,
-	follow_symlinks: bool,
+	options: WatcherOptions,
 	filter: Arc<dyn Filterer>,
 }
 
@@ -389,7 +389,10 @@ impl WorkerState {
 			.collect();
 		let watcher = config.file_watcher.get();
 		let strategy = watcher.recursion_strategy();
-		let follow_symlinks = config.follow_symlinks.get();
+		let options = WatcherOptions {
+			follow_symlinks: config.follow_symlinks.get(),
+			access_events: config.fs_access_events.get(),
+		};
 		let filter = config.filterer.snapshot();
 
 		let roots_changed = self
@@ -404,25 +407,25 @@ impl WorkerState {
 			.applied
 			.as_ref()
 			.map_or(true, |applied| applied.watcher != watcher);
-		let follow_symlinks_changed = self
+		let options_changed = self
 			.applied
 			.as_ref()
-			.map_or(true, |applied| applied.follow_symlinks != follow_symlinks);
+			.map_or(true, |applied| applied.options != options);
 		let configuration_changed =
-			roots_changed || filter_changed || watcher_changed || follow_symlinks_changed;
+			roots_changed || filter_changed || watcher_changed || options_changed;
 		if configuration_changed {
 			self.retained_generations.clear();
 		}
 		let needs_retry = self.recursor.as_ref().map_or(false, Recursor::needs_retry);
 		let recreate = self.applied.is_none()
 			|| watcher_changed
-			|| follow_symlinks_changed
+			|| options_changed
 			|| strategy_requires_recreation(strategy, roots_changed, needs_retry);
 
 		self.applied = Some(AppliedConfig {
 			pathset: normalized_pathset,
 			watcher,
-			follow_symlinks,
+			options,
 			filter: filter.clone(),
 		});
 
@@ -438,7 +441,7 @@ impl WorkerState {
 		}
 
 		if recreate || self.recursor.is_none() {
-			debug!(kind=?watcher, follow_symlinks, "creating new watcher");
+			debug!(kind=?watcher, ?options, "creating new watcher");
 			if !configuration_changed && self.recursor.is_some() {
 				// Recreating for a retry does not invalidate events already accepted
 				// under the unchanged configuration.
@@ -447,13 +450,13 @@ impl WorkerState {
 			// Release the old backend before creating the replacement, especially
 			// when watcher handles themselves are the exhausted resource.
 			self.recursor.take();
-			let backend = self.create_backend(watcher, follow_symlinks)?;
+			let backend = self.create_backend(watcher, options)?;
 			let mut recursor = Recursor::new(
 				backend,
 				Box::new(FsScanner),
 				watcher,
 				watcher.backend_kind(),
-				follow_symlinks,
+				options.follow_symlinks,
 				self.cwd.clone(),
 				filter.clone(),
 			);
@@ -529,14 +532,14 @@ impl WorkerState {
 	fn create_backend(
 		&mut self,
 		watcher: Watcher,
-		follow_symlinks: bool,
+		options: WatcherOptions,
 	) -> Result<Box<dyn Backend>, CriticalError> {
 		let generation = self.bump_generation();
 		let control = self.control.clone();
 		let ordinary = self.ordinary.clone();
 		let callback_fence = self.callback_fence.clone();
 
-		watcher.create(follow_symlinks, move |event| {
+		watcher.create(options, move |event| {
 			dispatch_callback_event(
 				generation,
 				watcher,
@@ -552,10 +555,10 @@ impl WorkerState {
 		&mut self,
 		runtime_errors: &mut VecDeque<RuntimeError>,
 	) -> Result<(), CriticalError> {
-		let Some((watcher, follow_symlinks)) = self
+		let Some((watcher, options)) = self
 			.applied
 			.as_ref()
-			.map(|applied| (applied.watcher, applied.follow_symlinks))
+			.map(|applied| (applied.watcher, applied.options))
 		else {
 			return Ok(());
 		};
@@ -570,7 +573,7 @@ impl WorkerState {
 			// The backend incarnation changes, but events accepted before this
 			// internal repair still belong to the active configuration.
 			self.retained_generations.insert(self.generation);
-			let backend = self.create_backend(watcher, follow_symlinks)?;
+			let backend = self.create_backend(watcher, options)?;
 			let Some(recursor) = self.recursor.as_mut() else {
 				return Ok(());
 			};
