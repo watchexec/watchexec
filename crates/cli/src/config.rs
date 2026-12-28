@@ -1928,10 +1928,13 @@ fn emit_events_to_command(
 /// A normal exit code is kept. A death by signal uses the shell convention
 /// `128 + signal` so `--exit-on-error` does not report success. `ExitStatus::code()`
 /// is `None` for a signal, and the previous `unwrap_or(0)` turned that into exit 0.
+///
+/// Watchexec's own status is a `u8`. Windows exit codes can be larger than 255;
+/// those stay a failure (`1`) rather than wrapping to success.
 fn exit_code_of(end: ProcessEnd) -> u8 {
 	match end {
 		ProcessEnd::Success | ProcessEnd::Continued => 0,
-		ProcessEnd::ExitError(code) => u8::try_from(code.get()).unwrap_or(0),
+		ProcessEnd::ExitError(code) => u8::try_from(code.get()).unwrap_or(1),
 		ProcessEnd::ExitSignal(signal) => shell_signal_status(raw_signal(signal)),
 		ProcessEnd::ExitStop(signal) => shell_signal_status(signal.get()),
 		ProcessEnd::Exception(code) => u8::try_from(code.get()).unwrap_or(1),
@@ -2020,6 +2023,19 @@ mod exit_code_tests {
 		let status_control_c_exit = NonZeroI32::new(-1_073_741_510).unwrap();
 		assert_eq!(
 			exit_code_of(ProcessEnd::Exception(status_control_c_exit)),
+			1
+		);
+	}
+
+	#[test]
+	fn exit_code_above_255_is_not_success() {
+		// Windows exit codes are wider than the u8 watchexec itself returns.
+		assert_eq!(
+			exit_code_of(ProcessEnd::ExitError(NonZeroI64::new(256).unwrap())),
+			1
+		);
+		assert_eq!(
+			exit_code_of(ProcessEnd::ExitError(NonZeroI64::new(0xC000_0005).unwrap())),
 			1
 		);
 	}
