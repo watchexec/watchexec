@@ -756,7 +756,10 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 												async move {
 													trace!("waiting for job to finish");
 													job.to_wait().await;
-													trace!("job finished, starting queued");
+													// Before it starts, as a change after that needs another run.
+													trace!("job finished, resetting queued state");
+													queued.store(false, Ordering::SeqCst);
+													trace!("starting queued");
 													job.start();
 													job.run({
 														let should_quit = should_quit.clone();
@@ -775,8 +778,6 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 														}
 													})
 													.await;
-													trace!("resetting queued state");
-													queued.store(false, Ordering::SeqCst);
 												}
 											});
 										}
