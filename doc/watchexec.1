@@ -4,7 +4,7 @@
 .SH NAME
 watchexec \- Execute commands when watched files change
 .SH SYNOPSIS
-\fBwatchexec\fR [\fB\-\-bell\fR] [\fB\-c\fR|\fB\-\-clear\fR] [\fB\-\-completions\fR] [\fB\-\-color\fR] [\fB\-d\fR|\fB\-\-debounce\fR] [\fB\-\-delay\-run\fR] [\fB\-e\fR|\fB\-\-exts\fR] [\fB\-E\fR|\fB\-\-env\fR] [\fB\-\-emit\-events\-to\fR] [\fB\-\-exit\-on\-error\fR] [\fB\-f\fR|\fB\-\-filter\fR] [\fB\-\-socket\fR] [\fB\-\-filter\-file\fR] [\fB\-j\fR|\fB\-\-filter\-prog\fR] [\fB\-\-fs\-events\fR] [\fB\-i\fR|\fB\-\-ignore\fR] [\fB\-\-initial\-events\fR] [\fB\-I\fR|\fB\-\-interactive\fR] [\fB\-\-ignore\-file\fR] [\fB\-\-ignore\-nothing\fR] [\fB\-\-log\-file\fR] [\fB\-\-manual\fR] [\fB\-\-map\-signal\fR] [\fB\-n \fR] [\fB\-N\fR|\fB\-\-notify\fR] [\fB\-\-no\-default\-ignore\fR] [\fB\-\-no\-discover\-ignore\fR] [\fB\-\-no\-process\-group\fR] [\fB\-\-no\-global\-ignore\fR] [\fB\-\-no\-meta\fR] [\fB\-\-no\-project\-ignore\fR] [\fB\-\-no\-vcs\-ignore\fR] [\fB\-o\fR|\fB\-\-on\-busy\-update\fR] [\fB\-\-only\-emit\-events\fR] [\fB\-\-poll\fR] [\fB\-\-print\-events\fR] [\fB\-\-project\-origin\fR] [\fB\-p\fR|\fB\-\-postpone\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-Q\fR|\fB\-\-quote\fR] [\fB\-r\fR|\fB\-\-restart\fR] [\fB\-s\fR|\fB\-\-signal\fR] [\fB\-\-shell\fR] [\fB\-\-stdin\-quit\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-timeout\fR] [\fB\-\-timings\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-w\fR|\fB\-\-watch\fR] [\fB\-\-workdir\fR] [\fB\-W\fR|\fB\-\-watch\-non\-recursive\fR] [\fB\-\-wrap\-process\fR] [\fB\-F\fR|\fB\-\-watch\-file\fR] [\fB\-\-no\-follow\-symlinks\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fICOMMAND\fR] 
+\fBwatchexec\fR [\fB\-\-bell\fR] [\fB\-c\fR|\fB\-\-clear\fR] [\fB\-\-completions\fR] [\fB\-\-color\fR] [\fB\-d\fR|\fB\-\-debounce\fR] [\fB\-\-delay\-run\fR] [\fB\-e\fR|\fB\-\-exts\fR] [\fB\-E\fR|\fB\-\-env\fR] [\fB\-\-emit\-events\-to\fR] [\fB\-\-exit\-on\-error\fR] [\fB\-f\fR|\fB\-\-filter\fR] [\fB\-\-filter\-file\fR] [\fB\-j\fR|\fB\-\-filter\-prog\fR] [\fB\-\-fs\-events\fR] [\fB\-i\fR|\fB\-\-ignore\fR] [\fB\-\-initial\-events\fR] [\fB\-I\fR|\fB\-\-interactive\fR] [\fB\-\-ignore\-file\fR] [\fB\-\-ignore\-nothing\fR] [\fB\-\-log\-file\fR] [\fB\-\-manual\fR] [\fB\-\-map\-signal\fR] [\fB\-n \fR] [\fB\-N\fR|\fB\-\-notify\fR] [\fB\-\-no\-default\-ignore\fR] [\fB\-\-no\-discover\-ignore\fR] [\fB\-\-no\-process\-group\fR] [\fB\-\-no\-follow\-symlinks\fR] [\fB\-\-no\-global\-ignore\fR] [\fB\-\-no\-meta\fR] [\fB\-\-no\-project\-ignore\fR] [\fB\-\-no\-vcs\-ignore\fR] [\fB\-o\fR|\fB\-\-on\-busy\-update\fR] [\fB\-\-only\-emit\-events\fR] [\fB\-\-poll\fR] [\fB\-\-print\-events\fR] [\fB\-\-project\-origin\fR] [\fB\-p\fR|\fB\-\-postpone\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-Q\fR|\fB\-\-quote\fR] [\fB\-r\fR|\fB\-\-restart\fR] [\fB\-s\fR|\fB\-\-signal\fR] [\fB\-\-shell\fR] [\fB\-\-socket\fR] [\fB\-\-stdin\-quit\fR] [\fB\-\-stop\-signal\fR] [\fB\-\-stop\-timeout\fR] [\fB\-\-timeout\fR] [\fB\-\-timings\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-w\fR|\fB\-\-watch\fR] [\fB\-\-workdir\fR] [\fB\-F\fR|\fB\-\-watch\-file\fR] [\fB\-\-wrap\-process\fR] [\fB\-W\fR|\fB\-\-watch\-non\-recursive\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fICOMMAND\fR] 
 .SH DESCRIPTION
 Execute commands when watched files change.
 .PP
@@ -98,19 +98,6 @@ This is a convenience option for setting environment variables for the command, 
 
 Use key=value syntax. Multiple variables can be set by repeating the option.
 .TP
-\fB\-\-socket\fR \fI<PORT>\fR
-Provide a socket to the command
-
-This implements the systemd socket\-passing protocol, like with `systemfd`: sockets are opened from the watchexec process, and then passed to the commands it runs. This lets you keep sockets open and avoid address reuse issues or dropping packets.
-
-This option can be supplied multiple times, to open multiple sockets.
-
-The value can be either of `PORT` (opens a TCP listening socket at that port), `HOST:PORT` (specify a host IP address; IPv6 addresses can be specified `[bracketed]`), `TYPE::PORT` or `TYPE::HOST:PORT` (specify a socket type, `tcp` / `udp`).
-
-This integration only provides basic support, if you want more control you should use the `systemfd` tool from <https://github.com/mitsuhiko/systemfd>, upon which this is based. The syntax here and the spawning behaviour is identical to `systemfd`, and both watchexec and systemfd are compatible implementations of the systemd socket\-activation protocol.
-
-Watchexec does _not_ set the `LISTEN_PID` variable on unix, which means any child process of your command could accidentally bind to the sockets, unless the `LISTEN_*` variables are removed from the environment.
-.TP
 \fB\-n\fR
 Shorthand for \*(Aq\-\-shell=none\*(Aq
 .TP
@@ -168,6 +155,19 @@ $ watchexec \-\-shell=bash \-\- \*(Aqecho $BASH_VERSION\*(Aq
 Use with a unix shell and options:
 
 $ watchexec \-\-shell=\*(Aqzsh \-x \-o shwordsplit\*(Aq \-\- scr
+.TP
+\fB\-\-socket\fR \fI<PORT>\fR
+Provide a socket to the command
+
+This implements the systemd socket\-passing protocol, like with `systemfd`: sockets are opened from the watchexec process, and then passed to the commands it runs. This lets you keep sockets open and avoid address reuse issues or dropping packets.
+
+This option can be supplied multiple times, to open multiple sockets.
+
+The value can be either of `PORT` (opens a TCP listening socket at that port), `HOST:PORT` (specify a host IP address; IPv6 addresses can be specified `[bracketed]`), `TYPE::PORT` or `TYPE::HOST:PORT` (specify a socket type, `tcp` / `udp`).
+
+This integration only provides basic support, if you want more control you should use the `systemfd` tool from <https://github.com/mitsuhiko/systemfd>, upon which this is based. The syntax here and the spawning behaviour is identical to `systemfd`, and both watchexec and systemfd are compatible implementations of the systemd socket\-activation protocol.
+
+Watchexec does _not_ set the `LISTEN_PID` variable on unix, which means any child process of your command could accidentally bind to the sockets, unless the `LISTEN_*` variables are removed from the environment.
 .TP
 \fB\-\-stop\-signal\fR \fI<SIGNAL>\fR
 Signal to send to stop the command
@@ -507,6 +507,13 @@ This is a shorthand for \*(Aq\-\-no\-global\-ignore\*(Aq, \*(Aq\-\-no\-vcs\-igno
 
 Note that default ignores are still loaded, see \*(Aq\-\-no\-default\-ignore\*(Aq.
 .TP
+\fB\-\-no\-follow\-symlinks\fR
+Don\*(Aqt follow directory symlinks when watching
+
+By default, Watchexec follows directory symlinks while constructing recursive watches. With this option, their targets are not included; changes to the symlinks themselves may still produce events.
+
+The native macOS watcher does not follow directory symlinks outside the watched hierarchy, even without this option.
+.TP
 \fB\-\-no\-global\-ignore\fR
 Don\*(Aqt load global ignores
 
@@ -585,13 +592,6 @@ This option can be specified multiple times to watch multiple files or directori
 
 The special value \*(Aq/dev/null\*(Aq, provided as the only path watched, will cause Watchexec to not watch any paths. Other event sources (like signals or key events) may still be used.
 .TP
-\fB\-W\fR, \fB\-\-watch\-non\-recursive\fR \fI<PATH>\fR
-Watch a specific directory, non\-recursively
-
-Unlike \*(Aq\-w\*(Aq, folders watched with this option are not recursed into.
-
-This option can be specified multiple times to watch multiple directories non\-recursively.
-.TP
 \fB\-F\fR, \fB\-\-watch\-file\fR \fI<PATH>\fR
 Watch files and directories from a file
 
@@ -601,12 +601,12 @@ For more complex uses (like watching non\-recursively), use the argfile capabili
 
 The special value \*(Aq\-\*(Aq will read from STDIN; this in incompatible with \*(Aq\-\-stdin\-quit\*(Aq.
 .TP
-\fB\-\-no\-follow\-symlinks\fR
-Don\*(Aqt follow directory symlinks when watching
+\fB\-W\fR, \fB\-\-watch\-non\-recursive\fR \fI<PATH>\fR
+Watch a specific directory, non\-recursively
 
-By default, Watchexec follows directory symlinks while constructing recursive watches. With this option, their targets are not included; changes to the symlinks themselves may still produce events.
+Unlike \*(Aq\-w\*(Aq, folders watched with this option are not recursed into.
 
-The native macOS watcher does not follow directory symlinks outside the watched hierarchy, even without this option.
+This option can be specified multiple times to watch multiple directories non\-recursively.
 .SH DEBUGGING
 .TP
 \fB\-\-log\-file\fR [\fI<PATH>\fR]
