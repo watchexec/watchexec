@@ -20,8 +20,9 @@ mod backend;
 mod recursor;
 
 use std::{
-	collections::{BTreeMap, HashMap, HashSet, VecDeque},
+	collections::{hash_map::RandomState, HashMap, HashSet, VecDeque},
 	fs::metadata,
+	hash::BuildHasher,
 	mem::take,
 	path::PathBuf,
 	sync::{
@@ -184,31 +185,71 @@ const MAX_RECEIVED_AT_ONCE: usize = 1024;
 /// many paths change and not by how often they do.
 #[derive(Default)]
 struct Backlog {
-	next: u64,
-	messages: BTreeMap<u64, OrdinaryMessage>,
-	latest: HashMap<(EventKind, Vec<PathBuf>), u64>,
+	/// In order of arrival. The ones that a later event replaced are `None`.
+	messages: VecDeque<Option<OrdinaryMessage>>,
+	/// How many of `messages` are `None`.
+	replaced: usize,
+	/// How many were removed from the front of `messages`.
+	removed: u64,
+	/// The position of the latest message for each kind and set of paths, counted from the first
+	/// that was ever added. It's by their hash, as storing the paths again takes far more memory.
+	latest: HashMap<u64, u64>,
+	hasher: RandomState,
 }
 
 impl Backlog {
+	fn hash(&self, message: &OrdinaryMessage) -> u64 {
+		self.hasher
+			.hash_one((&message.event.kind, &message.event.paths))
+	}
+
 	fn push(&mut self, message: OrdinaryMessage) {
-		let key = (message.event.kind, message.event.paths.clone());
-		if let Some(superseded) = self.latest.insert(key, self.next) {
-			self.messages.remove(&superseded);
+		let position = self.removed + self.messages.len() as u64;
+		let hash = self.hash(&message);
+		if let Some(previous) = self.latest.insert(hash, position) {
+			let index = usize::try_from(previous - self.removed).expect("an index of messages");
+			let slot = &mut self.messages[index];
+			// Different events can have the same hash.
+			if slot.as_ref().is_some_and(|previous| {
+				previous.event.kind == message.event.kind
+					&& previous.event.paths == message.event.paths
+			}) {
+				*slot = None;
+				self.replaced += 1;
+			}
 		}
-		self.messages.insert(self.next, message);
-		self.next += 1;
+		self.messages.push_back(Some(message));
+		if self.replaced > 64 && self.replaced > self.messages.len() / 2 {
+			self.compact();
+		}
+	}
+
+	fn compact(&mut self) {
+		let messages = take(self).messages;
+		for message in messages.into_iter().flatten() {
+			self.push(message);
+		}
 	}
 
 	fn pop(&mut self) -> Option<OrdinaryMessage> {
-		let (_, message) = self.messages.pop_first()?;
-		if self.messages.is_empty() {
-			// Also release the memory that a large burst needed.
-			*self = Self::default();
-		} else {
-			self.latest
-				.remove(&(message.event.kind, message.event.paths.clone()));
+		while let Some(message) = self.messages.pop_front() {
+			let position = self.removed;
+			self.removed += 1;
+			let Some(message) = message else {
+				self.replaced -= 1;
+				continue;
+			};
+			let hash = self.hash(&message);
+			if self.latest.get(&hash) == Some(&position) {
+				self.latest.remove(&hash);
+			}
+			if self.messages.is_empty() {
+				// Also release the memory that a large burst needed.
+				*self = Self::default();
+			}
+			return Some(message);
 		}
-		Some(message)
+		None
 	}
 }
 
@@ -1196,6 +1237,42 @@ mod tests {
 		// `a` was created last, so its creation must stay after its removal.
 		assert_eq!(kept, [2, 3, 4]);
 		assert!(backlog.latest.is_empty());
+	}
+
+	#[test]
+	fn backlog_does_not_grow_with_repeated_events() {
+		let mut backlog = Backlog::default();
+		for generation in 0..10_000 {
+			let path = PathBuf::from((generation % 10).to_string());
+			backlog.push(OrdinaryMessage {
+				generation,
+				topology_sequence: 0,
+				event: notify::Event::new(EventKind::Any).add_path(path),
+			});
+			assert!(backlog.messages.len() < 200);
+			assert_eq!(
+				backlog
+					.messages
+					.iter()
+					.filter(|slot| slot.is_none())
+					.count(),
+				backlog.replaced
+			);
+		}
+		// The first ones that are handled still leave the positions of the others right.
+		assert_eq!(backlog.pop().unwrap().generation, 9_990);
+		backlog.push(OrdinaryMessage {
+			generation: 10_000,
+			topology_sequence: 0,
+			event: notify::Event::new(EventKind::Any).add_path("5".into()),
+		});
+		let kept: Vec<_> = std::iter::from_fn(|| backlog.pop())
+			.map(|message| message.generation)
+			.collect();
+		assert_eq!(
+			kept,
+			[9_991, 9_992, 9_993, 9_994, 9_996, 9_997, 9_998, 9_999, 10_000]
+		);
 	}
 
 	#[test]
