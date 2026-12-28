@@ -1,7 +1,7 @@
 use std::{
 	ffi::OsString,
 	path::{Path, PathBuf, MAIN_SEPARATOR},
-	sync::Arc,
+	sync::{Arc, Once},
 };
 
 use ignore_files::VCS_DIR_NAMES;
@@ -13,7 +13,7 @@ use watchexec_events::{
 	filekind::{FileEventKind, ModifyKind},
 	Event, Priority, Tag,
 };
-use watchexec_filterer_globset::GlobsetFilterer;
+use watchexec_filterer_globset::{GlobsetFilterer, LegacyMatch};
 
 use crate::args::{filtering::FsEvent, Args};
 
@@ -27,6 +27,7 @@ pub struct WatchexecFilterer {
 	inner: GlobsetFilterer,
 	fs_events: Vec<FsEvent>,
 	progs: Option<progs::FilterProgs>,
+	legacy_warning: Once,
 }
 
 impl Filterer for WatchexecFilterer {
@@ -67,8 +68,24 @@ impl Filterer for WatchexecFilterer {
 			}
 		}
 
+		if let Some(legacy) = self.inner.legacy_match() {
+			self.legacy_warning
+				.call_once(|| eprintln!("{}", legacy_match_warning(legacy)));
+		}
+
 		Ok(true)
 	}
+}
+
+fn legacy_match_warning(LegacyMatch { filter, path, .. }: &LegacyMatch) -> String {
+	let path = path.display();
+	let mut warning = format!(
+		"Warning: the filter '{filter}' only matches '{path}' because of a bug, and will stop doing so in the next major version."
+	);
+	if let Some(rest) = filter.strip_prefix("*/") {
+		warning.push_str(&format!(" Add -f '/{rest}' to keep matching it."));
+	}
+	warning
 }
 
 impl WatchexecFilterer {
@@ -143,6 +160,7 @@ impl WatchexecFilterer {
 			} else {
 				Some(progs::FilterProgs::new(args)?)
 			},
+			legacy_warning: Once::new(),
 		}))
 	}
 }
@@ -305,6 +323,7 @@ mod tests {
 			inner,
 			fs_events: Vec::new(),
 			progs: None,
+			legacy_warning: Once::new(),
 		};
 		let event = Event {
 			tags: vec![Tag::Path {
@@ -316,5 +335,27 @@ mod tests {
 
 		assert!(filterer.check_event(&event, Priority::Normal).unwrap());
 		assert!(!filterer.check_dir(&emitted_root).unwrap());
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn legacy_match_warning_suggests_an_equivalent() {
+		let origin = dunce::canonicalize(".").unwrap();
+		let filterer =
+			GlobsetFilterer::new(&origin, [("*/src/**".to_owned(), None)], [], [], [], [])
+				.await
+				.unwrap();
+		let event = Event {
+			tags: vec![Tag::Path {
+				path: origin.join("src/main.rs"),
+				file_type: None,
+			}],
+			metadata: Default::default(),
+		};
+		assert!(filterer.check_event(&event, Priority::Normal).unwrap());
+		assert_eq!(
+			legacy_match_warning(filterer.legacy_match().unwrap()),
+			"Warning: the filter '*/src/**' only matches 'src/main.rs' because of a bug, and will stop doing so in the next major version. Add -f '/src/**' to keep matching it."
+		);
 	}
 }

@@ -806,10 +806,34 @@ async fn leading_single_glob_file() {
 	filterer.file_does_pass("foo/justfile");
 	filterer.file_doesnt_pass("notfile");
 	filterer.file_doesnt_pass("not/thisfile");
+	assert_eq!(filterer.legacy_match(), None);
 
 	// Watchexec 1.x buggy behaviour, should not pass
 	#[cfg(unix)]
+	{
+		filterer.file_does_pass("justfile");
+		let legacy = filterer.legacy_match().unwrap();
+		assert_eq!(legacy.filter, "*/justfile");
+		assert_eq!(legacy.path, Path::new("justfile"));
+	}
+	#[cfg(not(unix))]
+	filterer.file_doesnt_pass("justfile");
+}
+
+#[tokio::test]
+async fn legacy_match_is_only_for_paths_which_nothing_else_allows() {
+	let filterer = filt(
+		&["*/justfile", "/justfile", "*/style.css"],
+		&[],
+		&[],
+		&["css"],
+		&[],
+	)
+	.await;
 	filterer.file_does_pass("justfile");
+	filterer.file_does_pass("style.css");
+	filterer.file_does_pass("foo/justfile");
+	assert_eq!(filterer.legacy_match(), None);
 }
 
 #[tokio::test]

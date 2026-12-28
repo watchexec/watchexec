@@ -13,6 +13,7 @@ use std::{
 	collections::HashSet,
 	ffi::OsString,
 	path::{Path, PathBuf},
+	sync::OnceLock,
 };
 
 use ignore::{
@@ -28,6 +29,19 @@ use watchexec_filterer_ignore::IgnoreFilterer;
 
 fn simplify_path(path: &Path) -> PathBuf {
 	dunce::simplified(path).normalize()
+}
+
+/// A path which was only allowed by a deprecated behaviour of a filter.
+///
+/// See [`GlobsetFilterer::legacy_match()`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LegacyMatch {
+	/// The filter, as it was given.
+	pub filter: String,
+
+	/// The path, relative to the project origin.
+	pub path: PathBuf,
 }
 
 /// Whether a filter pattern names a folder it could match, rather than using a wildcard for it.
@@ -68,6 +82,7 @@ pub struct GlobsetFilterer {
 	whitelist: HashSet<PathBuf>,
 	ignore_files: IgnoreFilterer,
 	extensions: Vec<OsString>,
+	legacy_match: OnceLock<LegacyMatch>,
 }
 
 #[cfg(not(feature = "full_debug"))]
@@ -210,7 +225,45 @@ impl GlobsetFilterer {
 			whitelist,
 			ignore_files,
 			extensions,
+			legacy_match: OnceLock::new(),
 		})
+	}
+
+	/// The first path, if any, which was only allowed by a deprecated behaviour.
+	///
+	/// On Unix, a filter like `*/file` also matches `file` directly in the project origin, though the
+	/// `*` should need a folder. This was a bug in Watchexec 1.x which is kept for compatibility, and
+	/// will be removed in the next major version of the CLI. Use this to warn about it.
+	pub fn legacy_match(&self) -> Option<&LegacyMatch> {
+		self.legacy_match.get()
+	}
+
+	/// Match a path like Watchexec 1.x did: see [`legacy_match()`](Self::legacy_match).
+	// TODO: remove at CLI 3.0 (#258)
+	#[cfg(unix)]
+	fn matches_like_v1(&self, path: &Path, is_dir: bool) -> bool {
+		let Ok(relative) = path.strip_prefix(&self.origin) else {
+			return false;
+		};
+
+		// The doubled separator makes an empty first component, which `*` matches.
+		let mut rebased = self.origin.clone().into_os_string();
+		rebased.push("//");
+		rebased.push(relative);
+
+		let Match::Ignore(glob) = self.filters.matched(&rebased, is_dir) else {
+			return false;
+		};
+		self.legacy_match.get_or_init(|| LegacyMatch {
+			filter: glob.original().to_owned(),
+			path: relative.to_owned(),
+		});
+		true
+	}
+
+	#[cfg(not(unix))]
+	const fn matches_like_v1(&self, _path: &Path, _is_dir: bool) -> bool {
+		false
 	}
 
 	/// Return whether an ignore glob rejects this path or an ancestor directory.
@@ -275,6 +328,18 @@ impl GlobsetFilterer {
 	///
 	/// Passes when neither are configured.
 	fn matches_filters(&self, path: &Path, is_dir: bool) -> bool {
+		if self.matches_current_filters(path, is_dir) {
+			return true;
+		}
+
+		let legacy = self.matches_like_v1(path, is_dir);
+		if legacy {
+			trace!("allowed by globset filters, 1.x bug compat (#258)");
+		}
+		legacy
+	}
+
+	fn matches_current_filters(&self, path: &Path, is_dir: bool) -> bool {
 		let mut filtered = false;
 		if self.filters.num_ignores() > 0 {
 			trace!("running through glob filters");
@@ -290,25 +355,6 @@ impl GlobsetFilterer {
 					return true;
 				}
 				Match::None | Match::Whitelist(_) => {}
-			}
-
-			// Watchexec 1.x bug, TODO remove at 2.0
-			#[cfg(unix)]
-			if let Ok(based) = path.strip_prefix(&self.origin) {
-				let rebased = {
-					use std::path::MAIN_SEPARATOR;
-					let mut b = self.origin.clone().into_os_string();
-					b.push(PathBuf::from(String::from(MAIN_SEPARATOR)));
-					b.push(PathBuf::from(String::from(MAIN_SEPARATOR)));
-					b.push(based.as_os_str());
-					b
-				};
-
-				trace!(?rebased, "testing on rebased path, 1.x bug compat (#258)");
-				if self.filters.matched(rebased, is_dir).is_ignore() {
-					trace!("allowed by globset filters, 1.x bug compat (#258)");
-					return true;
-				}
 			}
 		}
 
