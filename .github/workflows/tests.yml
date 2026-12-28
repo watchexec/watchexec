@@ -36,7 +36,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos, runner: macos-latest }
           - { platform: ubuntu, runner: ubuntu-latest }
           - { platform: windows, runner: windows-latest }
           - { platform: windows-arm64, runner: windows-11-arm }
@@ -72,7 +71,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos, runner: macos-latest, test-platform: macos }
           - { platform: ubuntu, runner: ubuntu-latest, test-platform: ubuntu }
           - { platform: windows, runner: windows-latest, test-platform: windows }
           - { platform: windows-arm64, runner: windows-11-arm, test-platform: windows }
@@ -94,10 +92,6 @@ jobs:
       run: |
         echo "Adding GNU tar to PATH"
         echo C:\Program Files\Git\usr\bin>>"%GITHUB_PATH%"
-
-    - name: Install coreutils on mac
-      if: ${{ matrix.platform == 'macos' }}
-      run: brew install coreutils
 
     - uses: Swatinem/rust-cache@v2
 
@@ -140,7 +134,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos, runner: macos-latest }
           - { platform: ubuntu, runner: ubuntu-latest }
           - { platform: windows, runner: windows-latest }
           - { platform: windows-arm64, runner: windows-11-arm }
@@ -173,7 +166,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos, runner: macos-latest }
           - { platform: ubuntu, runner: ubuntu-latest }
           - { platform: windows, runner: windows-latest }
           - { platform: windows-arm64, runner: windows-11-arm }
@@ -202,6 +194,48 @@ jobs:
       run: ./run-tests.sh
       working-directory: crates/bosion
       shell: bash
+
+  # macOS runners are scarce, and each job needs its own, so do everything in one. Each suite runs even
+  # if a previous one fails.
+  macos:
+    name: Test macos
+    runs-on: macos-latest
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Configure toolchain
+      run: |
+        rustup toolchain install --profile minimal --no-self-update stable
+        rustup default stable
+
+    - name: Install coreutils
+      run: brew install coreutils
+
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Run library test suite and CLI unit tests
+      run: cargo test --locked --workspace --exclude watchexec-events
+
+    - name: Run watchexec-events integration tests
+      if: ${{ !cancelled() }}
+      run: cargo test --locked -p watchexec-events -F serde
+
+    - name: Build CLI programs
+      id: build
+      if: ${{ !cancelled() }}
+      run: cargo build --locked
+
+    - name: Run CLI integration tests
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: crates/cli/run-tests.sh macos
+      env:
+        WATCHEXEC_BIN: target/debug/watchexec
+        TEST_SOCKETFD_BIN: target/debug/test-socketfd
+
+    - name: Run bosion integration tests
+      if: ${{ !cancelled() }}
+      run: ./run-tests.sh
+      working-directory: crates/bosion
 
   cross-checks:
     strategy:
@@ -238,6 +272,7 @@ jobs:
     - cli-unit
     - cross-checks
     - libs
+    - macos
     runs-on: ubuntu-latest
     steps:
     - uses: re-actors/alls-green@release/v1
