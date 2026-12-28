@@ -710,7 +710,9 @@ async fn run_worker(
 		}
 
 		let mut progressed = false;
-		let control_allowed = state.control_allowed();
+		// Each topology change looks through the recursor's queue, which has an entry for every
+		// path of a directory after a scan. Finish that work first, so that the queue is short.
+		let control_allowed = state.control_allowed() && !state.recursor_has_work();
 		if control_allowed {
 			match control_rx.try_recv() {
 				Ok(message) => {
