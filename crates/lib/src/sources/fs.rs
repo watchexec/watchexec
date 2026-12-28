@@ -139,9 +139,10 @@ const fn strategy_requires_recreation(
 ) -> bool {
 	match strategy {
 		RecursionStrategy::PerDirectory => false,
-		RecursionStrategy::RecursiveRoots | RecursionStrategy::NotifyOwned => {
-			roots_changed || needs_retry
-		}
+		// Keep the watcher when the roots change: a new one would start from now, and lose the
+		// events that the previous one had yet to deliver for the roots which stay.
+		RecursionStrategy::RecursiveRoots => needs_retry,
+		RecursionStrategy::NotifyOwned => roots_changed || needs_retry,
 	}
 }
 
@@ -1030,7 +1031,7 @@ mod tests {
 	}
 
 	#[test]
-	fn recursive_root_strategy_recreates_for_root_changes_or_retry() {
+	fn recursive_root_strategy_recreates_only_for_retry() {
 		assert!(!strategy_requires_recreation(
 			RecursionStrategy::RecursiveRoots,
 			false,
@@ -1041,8 +1042,13 @@ mod tests {
 			false,
 			true
 		));
-		assert!(strategy_requires_recreation(
+		assert!(!strategy_requires_recreation(
 			RecursionStrategy::RecursiveRoots,
+			true,
+			false
+		));
+		assert!(strategy_requires_recreation(
+			RecursionStrategy::NotifyOwned,
 			true,
 			false
 		));

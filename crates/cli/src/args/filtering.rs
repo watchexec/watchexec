@@ -59,7 +59,7 @@ pub struct FilteringArgs {
 		help_heading = OPTSET_FILTERING,
 		value_hint = ValueHint::AnyPath,
 		value_name = "PATH",
-		display_order = 231,
+		display_order = 232,
 	)]
 	pub non_recursive_paths: Vec<PathBuf>,
 
@@ -77,7 +77,7 @@ pub struct FilteringArgs {
 		help_heading = OPTSET_FILTERING,
 		value_hint = ValueHint::AnyPath,
 		value_name = "PATH",
-		display_order = 232,
+		display_order = 231,
 	)]
 	pub watch_file: Option<PathBuf>,
 
@@ -91,7 +91,7 @@ pub struct FilteringArgs {
 	#[arg(
 		long,
 		help_heading = OPTSET_FILTERING,
-		display_order = 145,
+		display_order = 146,
 	)]
 	pub no_vcs_ignore: bool,
 
@@ -124,7 +124,7 @@ pub struct FilteringArgs {
 		long,
 		help_heading = OPTSET_FILTERING,
 		verbatim_doc_comment,
-		display_order = 144,
+		display_order = 145,
 	)]
 	pub no_project_ignore: bool,
 
@@ -147,7 +147,7 @@ pub struct FilteringArgs {
 		long,
 		help_heading = OPTSET_FILTERING,
 		verbatim_doc_comment,
-		display_order = 142,
+		display_order = 143,
 	)]
 	pub no_global_ignore: bool,
 
@@ -395,7 +395,7 @@ pub struct FilteringArgs {
 		long = "no-meta",
 		help_heading = OPTSET_FILTERING,
 		conflicts_with = "filter_fs_events",
-		display_order = 142,
+		display_order = 144,
 	)]
 	pub filter_fs_meta: bool,
 
@@ -410,7 +410,7 @@ pub struct FilteringArgs {
 	#[arg(
 		long = "no-follow-symlinks",
 		help_heading = OPTSET_FILTERING,
-		display_order = 233,
+		display_order = 142,
 	)]
 	pub no_follow_symlinks: bool,
 }

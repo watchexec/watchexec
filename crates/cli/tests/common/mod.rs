@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::{fs, sync::OnceLock};
 
 use miette::{Context, IntoDiagnostic, Result};
-use rand::Rng;
+use rand::RngExt;
 
 static PLACEHOLDER_DATA: OnceLock<String> = OnceLock::new();
 fn get_placeholder_data() -> &'static str {

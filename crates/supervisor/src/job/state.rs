@@ -91,6 +91,9 @@ impl CommandState {
 		#[cfg(test)]
 		let child = super::TestChild::new(command)?;
 
+		#[cfg(all(target_os = "macos", not(test)))]
+		crate::fork::prepare();
+
 		#[cfg(not(test))]
 		let child = match spawner.get() {
 			Spawner::Default => spawnable.spawn()?,
