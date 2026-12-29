@@ -1,0 +1,18 @@
+name: Debug lost event
+on:
+  push:
+    branches: [debug/fsevents-lost]
+permissions:
+  contents: read
+jobs:
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, blacksmith-6vcpu-macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo test -p watchexec --test fs_worker_real --no-run
+      - run: bash .github/loop.sh

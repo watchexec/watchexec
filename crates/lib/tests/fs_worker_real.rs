@@ -25,7 +25,7 @@ use watchexec::{
 };
 use watchexec_events::{Event, Priority, Tag};
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const QUIET_TIMEOUT: Duration = Duration::from_millis(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -682,6 +682,8 @@ async fn a_change_just_before_a_pathset_change_is_reported_for_a_root_that_stays
 			FsHarness::start(case, vec![WatchedPath::recursive(&stays)], true, ()).await;
 
 		for (index, file) in files.iter().enumerate() {
+			let began = std::time::Instant::now();
+			eprintln!("[test] removing {index}");
 			std::fs::remove_file(file)
 				.unwrap_or_else(|error| panic!("failed to remove {}: {error}", file.display()));
 			// Alternate between adding and removing the other root.
@@ -701,6 +703,11 @@ async fn a_change_just_before_a_pathset_change_is_reported_for_a_root_that_stays
 					"removing a file just before changing the pathset",
 				)
 				.await;
+			let took = began.elapsed();
+			eprintln!("[test] saw {index} after {took:?}");
+			if took > Duration::from_secs(2) {
+				eprintln!("SLOW {index} {took:?}");
+			}
 		}
 		harness.shutdown().await;
 	}
