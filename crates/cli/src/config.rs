@@ -7,7 +7,7 @@ use std::{
 	fs::File,
 	io::{IsTerminal, Write},
 	iter::once,
-	mem::take,
+	mem::{replace, take},
 	path::Path,
 	process::{ExitCode, Stdio},
 	sync::{
@@ -319,9 +319,10 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 			.collect(),
 	);
 
-	let queued = Arc::new(AtomicBool::new(false));
-	// In the queue mode, events that no run has been told about yet.
-	let untold = Arc::new(Mutex::new(Vec::<Event>::new()));
+	let changes = Arc::new(Mutex::new(Changes::default()));
+	// Only in the modes where every change leads to a run, and if runs are told about them.
+	let keep_events = matches!(on_busy, OnBusyUpdate::Queue | OnBusyUpdate::Restart)
+		&& !matches!(emit_events_to, EmitEvents::None);
 	let quit_again = Arc::new(AtomicU8::new(0));
 	let paused = Arc::new(AtomicBool::new(false));
 	let should_quit = Arc::new(AtomicBool::new(false));
@@ -332,8 +333,7 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 		let add_envs = add_envs.clone();
 		let command = command.clone();
 		let state = state.clone();
-		let queued = queued.clone();
-		let untold = untold.clone();
+		let changes = changes.clone();
 		let quit_again = quit_again.clone();
 		let paused = paused.clone();
 		let should_quit = should_quit.clone();
@@ -346,7 +346,6 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 
 				let add_envs = add_envs.clone();
 				let command = command.clone();
-				let queued = queued.clone();
 				let quit_again = quit_again.clone();
 				let paused = paused.clone();
 				let should_quit = should_quit.clone();
@@ -358,13 +357,13 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 				let events = action.events.clone();
 				job.set_spawn_hook({
 					let state = state.clone();
-					let untold = untold.clone();
+					let changes = changes.clone();
 					let initial_display = initial_display.clone();
 					move |command, _| {
 						let add_envs = add_envs.clone();
 						let state = state.clone();
-						// A queued run stands for every action since the last one started.
-						let untold = take(&mut *untold.lock().unwrap());
+						// A run stands for every action since the last one started.
+						let untold = changes.lock().unwrap().starts();
 						let events = if untold.is_empty() {
 							events.clone()
 						} else {
@@ -677,9 +676,10 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 				show_events();
 				state.rerun_timer.cancel();
 
-				if matches!(on_busy, OnBusyUpdate::Queue) {
-					untold.lock().unwrap().extend(action.events.iter().cloned());
-				}
+				changes
+					.lock()
+					.unwrap()
+					.add(if keep_events { &action.events } else { &[] });
 
 				if let Some(delay) = delay_run {
 					trace!("delaying run by sleeping inside the job");
@@ -695,8 +695,10 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 					let job = job.clone();
 					let should_quit = should_quit.clone();
 					let state = state.clone();
+					let changes = changes.clone();
 					move |context| {
 						let job = job.clone();
+						let changes = changes.clone();
 						let should_quit = should_quit.clone();
 						let state = state.clone();
 						let is_running = matches!(context.current, CommandState::Running { .. });
@@ -704,6 +706,12 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 							let innerjob = job.clone();
 							let should_quit = should_quit.clone();
 							let state = state.clone();
+							let starts_another = !is_running
+								|| matches!(on_busy, OnBusyUpdate::Queue | OnBusyUpdate::Restart);
+							if starts_another && !changes.lock().unwrap().need_a_run() {
+								debug!("a run that started since, or is about to, covers this");
+								return;
+							}
 							if is_running {
 								trace!(?on_busy, "job is running, decide what to do");
 								match on_busy {
@@ -720,7 +728,9 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 										job.run({
 											let should_quit = should_quit.clone();
 											let state = state.clone();
+											let changes = changes.clone();
 											move |context| {
+												changes.lock().unwrap().tried_to_start();
 												clear_screen(true);
 												setup_process(
 													innerjob.clone(),
@@ -742,7 +752,9 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 										job.run({
 											let should_quit = should_quit.clone();
 											let state = state.clone();
+											let changes = changes.clone();
 											move |context| {
+												changes.lock().unwrap().tried_to_start();
 												clear_screen(true);
 												setup_process(
 													innerjob.clone(),
@@ -758,44 +770,37 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 									}
 									OnBusyUpdate::Queue => {
 										let job = job.clone();
-										let already_queued =
-											queued.fetch_or(true, Ordering::SeqCst);
-										if already_queued {
-											debug!("next start is already queued, do nothing");
-										} else {
-											debug!("queueing next start of job");
-											tokio::spawn({
-												let queued = queued.clone();
-												let should_quit = should_quit.clone();
-												let state = state.clone();
-												async move {
-													trace!("waiting for job to finish");
-													job.to_wait().await;
-													// Before it starts, as a change after that needs another run.
-													trace!("job finished, resetting queued state");
-													queued.store(false, Ordering::SeqCst);
-													trace!("starting queued");
-													job.start();
-													job.run({
-														let should_quit = should_quit.clone();
-														let state = state.clone();
-														move |context| {
-															clear_screen(true);
-															setup_process(
-																innerjob.clone(),
-																context.command.clone(),
-																outflags,
-																timeout_config,
-																exit_on_error,
-																should_quit.clone(),
-																state.clone(),
-															);
-														}
-													})
-													.await;
-												}
-											});
-										}
+										debug!("queueing next start of job");
+										tokio::spawn({
+											let changes = changes.clone();
+											let should_quit = should_quit.clone();
+											let state = state.clone();
+											async move {
+												trace!("waiting for job to finish");
+												job.to_wait().await;
+												trace!("starting queued");
+												job.start();
+												job.run({
+													let should_quit = should_quit.clone();
+													let state = state.clone();
+													let changes = changes.clone();
+													move |context| {
+														changes.lock().unwrap().tried_to_start();
+														clear_screen(true);
+														setup_process(
+															innerjob.clone(),
+															context.command.clone(),
+															outflags,
+															timeout_config,
+															exit_on_error,
+															should_quit.clone(),
+															state.clone(),
+														);
+													}
+												})
+												.await;
+											}
+										});
 									}
 								}
 							} else {
@@ -804,7 +809,9 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 								job.run({
 									let should_quit = should_quit.clone();
 									let state = state.clone();
+									let changes = changes.clone();
 									move |context| {
+										changes.lock().unwrap().tried_to_start();
 										clear_screen(true);
 										setup_process(
 											innerjob.clone(),
@@ -829,6 +836,43 @@ pub fn make_config(args: &Args, state: &State) -> Result<Config> {
 	});
 
 	Ok(config)
+}
+
+/// Changes since the last run started.
+#[derive(Debug, Default)]
+struct Changes {
+	/// Whether there are any, so that another run is needed.
+	any: bool,
+	/// Whether a run is already going to start for them.
+	starting: bool,
+	/// The events to tell that run about.
+	events: Vec<Event>,
+}
+
+impl Changes {
+	fn add(&mut self, events: &[Event]) {
+		self.any = true;
+		self.events.extend_from_slice(events);
+	}
+
+	/// Whether to start a run, which must then be done.
+	///
+	/// This is asked once for each action, but possibly some time after it, as a command can take a
+	/// while to stop. A run that started in the meantime already covers it.
+	fn need_a_run(&mut self) -> bool {
+		self.any && !replace(&mut self.starting, true)
+	}
+
+	/// A run is starting. Returns the events to tell it about.
+	fn starts(&mut self) -> Vec<Event> {
+		take(self).events
+	}
+
+	/// The start was attempted. If the last command couldn't be stopped, nothing has started, and the
+	/// next change has to try again.
+	fn tried_to_start(&mut self) {
+		self.starting = false;
+	}
 }
 
 /// The signal to send in the `signal` mode of `--on-busy-update`.
@@ -1092,6 +1136,44 @@ fn resolve_shell_prog_in(
 #[cfg(not(windows))]
 fn resolve_shell_prog(prog: &str) -> String {
 	prog.to_string()
+}
+
+#[cfg(test)]
+mod changes_tests {
+	use watchexec_events::Event;
+
+	use super::Changes;
+
+	#[test]
+	fn one_run_covers_the_changes_before_it() {
+		let mut changes = Changes::default();
+		assert!(!changes.need_a_run());
+
+		// All before the run starts, though two of them only get their turn during or after it.
+		for _ in 0..3 {
+			changes.add(&[Event::default()]);
+		}
+		assert!(changes.need_a_run());
+		assert!(!changes.need_a_run(), "one is about to start");
+		assert_eq!(changes.starts().len(), 3);
+		changes.tried_to_start();
+		assert!(!changes.need_a_run(), "it has started since");
+
+		changes.add(&[]);
+		assert!(changes.need_a_run());
+		assert!(changes.starts().is_empty());
+	}
+
+	#[test]
+	fn a_failed_start_is_tried_again() {
+		let mut changes = Changes::default();
+		changes.add(&[Event::default()]);
+		assert!(changes.need_a_run());
+		changes.tried_to_start();
+		changes.add(&[Event::default()]);
+		assert!(changes.need_a_run());
+		assert_eq!(changes.starts().len(), 2);
+	}
 }
 
 #[cfg(test)]
