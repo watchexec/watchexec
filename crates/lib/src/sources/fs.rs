@@ -136,14 +136,14 @@ const fn recursion_strategy(kind: notify::WatcherKind) -> RecursionStrategy {
 const fn strategy_requires_recreation(
 	strategy: RecursionStrategy,
 	roots_changed: bool,
-	needs_retry: bool,
+	needs_new_watcher: bool,
 ) -> bool {
 	match strategy {
 		RecursionStrategy::PerDirectory => false,
 		// Keep the watcher when the roots change: a new one would start from now, and lose the
 		// events that the previous one had yet to deliver for the roots which stay.
-		RecursionStrategy::RecursiveRoots => needs_retry,
-		RecursionStrategy::NotifyOwned => roots_changed || needs_retry,
+		RecursionStrategy::RecursiveRoots => needs_new_watcher,
+		RecursionStrategy::NotifyOwned => roots_changed || needs_new_watcher,
 	}
 }
 
@@ -422,10 +422,14 @@ impl WorkerState {
 			self.retained_generations.clear();
 		}
 		let needs_retry = self.recursor.as_ref().map_or(false, Recursor::needs_retry);
+		let needs_new_watcher = self
+			.recursor
+			.as_ref()
+			.map_or(false, Recursor::needs_new_watcher);
 		let recreate = self.applied.is_none()
 			|| watcher_changed
 			|| options_changed
-			|| strategy_requires_recreation(strategy, roots_changed, needs_retry);
+			|| strategy_requires_recreation(strategy, roots_changed, needs_new_watcher);
 
 		self.applied = Some(AppliedConfig {
 			pathset: normalized_pathset,
