@@ -9,10 +9,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, blacksmith-6vcpu-macos-latest]
-    runs-on: ${{ matrix.os }}
+        mode: [one, full]
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - run: cargo test -p watchexec --test fs_worker_real --no-run
       - run: bash .github/loop.sh
+        env:
+          MODE: ${{ matrix.mode }}

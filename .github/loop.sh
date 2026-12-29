@@ -7,10 +7,10 @@ mkdir -p out
 end=$(( $(date +%s) + 170 )); export end
 name=a_change_just_before; export name
 worker(){ i=0; while [ $(date +%s) -lt $end ]; do i=$((i+1)); f=out/$1-$i.log; if $T $2 --nocapture >$f 2>&1; then r=ok; else r=FAIL; fi; grep -q SLOW $f && r=$r-slow; echo "$3 $r" >>out/results; [ $r = ok ] && rm $f; done; }
-for w in 1 2 3; do worker full$w "" full & done
-for w in 1 2 3; do worker one$w $name one & done
+if [ "$MODE" = one ]; then for w in 1 2 3 4 5 6; do worker one$w $name one & done
+else for w in 1 2; do worker full$w "" full & done; fi
 wait
 sort out/results | uniq -c
-grep -h -E '^SLOW|panicked' out/*.log | cut -c1-200 | sort | uniq -c | sort -rn | head -20
-for f in $(ls -t out/one*.log 2>/dev/null | head -4); do echo "=== $f"; tail -60 $f | cut -c1-500; done
-for f in $(grep -lE 'SLOW|a_change_just_before.*panicked' out/full*.log 2>/dev/null | head -4); do echo "=== $f"; grep -E '^\[test\]|pathset-change|^SLOW|stopped' $f | tail -60 | cut -c1-500; done
+grep -h -E '^SLOW|panicked' out/*.log | cut -c1-200 | sed 's/([0-9]*)//' | sort | uniq -c | sort -rn | head -20
+if [ "$MODE" = one ]; then for f in $(ls -t out/*.log 2>/dev/null | head -4); do echo "=== $f"; tail -60 $f | cut -c1-500; done; fi
+for t in explicit-symlink burst new-directory-files; do for f in $(grep -lE "panicked" out/full*.log 2>/dev/null | xargs grep -lE "timed out.*$t|native.*weren't reported" 2>/dev/null | head -3); do echo "=== $t $f"; grep -E "$t|weren't|panicked|stopped" $f | grep -vE 'cb .*(file-[1-3]?[0-9]?[0-9]) ' | tail -45 | cut -c1-600; done; done

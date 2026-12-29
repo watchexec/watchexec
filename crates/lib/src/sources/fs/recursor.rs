@@ -474,10 +474,17 @@ impl Recursor {
 	}
 
 	pub(super) fn needs_retry(&self) -> bool {
+		self.needs_new_watcher() || !self.retry_candidates.is_empty()
+	}
+
+	/// Whether something failed that a new watcher could fix, if the backend can't be kept.
+	///
+	/// This leaves out candidates. They're also in `retry_candidates` while they're queued, and
+	/// aren't registered with the backends that this matters to, which only watch the roots.
+	pub(super) fn needs_new_watcher(&self) -> bool {
 		// Coverage which is still queued hasn't failed, and doesn't need a new watcher.
 		(self.coverage_pending && !self.coverage_work_pending)
 			|| !self.retry_roots.is_empty()
-			|| !self.retry_candidates.is_empty()
 			|| !self.replay_desired.is_empty()
 			|| self.resource_latched
 	}
@@ -4264,6 +4271,20 @@ mod tests {
 		// Another pathset change can arrive before this one has been carried out.
 		recursor.reconcile(&[a, WatchedPath::recursive("/b")], filter([]));
 		assert!(!recursor.needs_retry());
+	}
+
+	#[test]
+	fn fsevents_a_queued_candidate_does_not_need_a_new_watcher() {
+		let (mut recursor, _backend, scanner) =
+			fixture_with_backend_kind(notify::WatcherKind::Fsevent);
+		directory(&scanner, "/root");
+		recursor.reconcile(&[WatchedPath::recursive("/root")], filter([]));
+		drain(&mut recursor);
+
+		// The pathset can change before the new file has been looked at.
+		recursor.topology_create("/root/file".into());
+		assert!(recursor.has_work());
+		assert!(!recursor.needs_new_watcher());
 	}
 
 	#[test]
