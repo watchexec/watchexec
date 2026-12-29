@@ -261,27 +261,6 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 		global_ignores
 	};
 
-	ignores.extend(
-		args.filtering
-			.ignore_files
-			.iter()
-			.rev()
-			.map(|ig| IgnoreFile {
-				applies_to: None,
-				applies_in: None,
-				path: if ig.exists() {
-					ig.clone()
-				} else {
-					origin.join(ig)
-				},
-			}),
-	);
-	debug!(
-		?ignores,
-		?args.filtering.ignore_files,
-		"combined with ignore files from command line / env"
-	);
-
 	ignores.extend(global_ignores.into_iter().filter(|ig| match ig.applies_to {
 		Some(pt) if pt.is_vcs() => vcs_types.contains(&pt),
 		_ => true,
@@ -324,6 +303,30 @@ pub async fn ignores(args: &Args) -> Result<Vec<IgnoreFile>> {
 		debug!(?ignores, "filtered ignores to exclude VCS-specific ignores");
 	}
 
+	// These were asked for by name, so they're added after the filters above, which are for
+	// discovered files. Earlier files take precedence, and the last flag should win.
+	ignores.splice(
+		0..0,
+		args.filtering
+			.ignore_files
+			.iter()
+			.rev()
+			.map(|ig| IgnoreFile {
+				applies_to: None,
+				applies_in: None,
+				path: if ig.exists() {
+					ig.clone()
+				} else {
+					origin.join(ig)
+				},
+			}),
+	);
+	debug!(
+		?ignores,
+		?args.filtering.ignore_files,
+		"combined with ignore files from command line / env"
+	);
+
 	info!(files=?ignores.iter().map(|ig| ig.path.as_path()).collect::<Vec<_>>(), "found some ignores");
 	Ok(ignores)
 }
@@ -361,7 +364,18 @@ mod tests {
 			}
 		};
 
-		for flags in [&[][..], &["--no-discover-ignore"], &["--no-project-ignore"]] {
+		for flags in [
+			&[][..],
+			&["--no-discover-ignore"],
+			&["--no-project-ignore"],
+			&["--no-global-ignore"],
+			&["--no-project-ignore", "--no-global-ignore"],
+			&[
+				"--no-project-ignore",
+				"--no-global-ignore",
+				"--no-vcs-ignore",
+			],
+		] {
 			let found = paths(flags).await;
 			assert!(
 				found.iter().any(|path| path.ends_with(file)),
