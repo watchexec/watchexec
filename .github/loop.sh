@@ -1,5 +1,8 @@
 sw_vers
-T=$(ls -t target/debug/deps/fs_worker_real-* | grep -v '\.' | head -1); export T
+T=$(cargo test -p watchexec --test fs_worker_real --no-run --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "fs_worker_real") | .executable' | tail -1); export T
+[ -x "$T" ] || { echo "no test binary: '$T'"; exit 1; }
+echo "binary: $T"; cargo --version
+(cd crates/lib && "$T" --list | tail -1)
 mkdir -p out
 end=$(( $(date +%s) + 170 )); export end
 name=a_change_just_before; export name
