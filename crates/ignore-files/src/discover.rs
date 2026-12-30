@@ -255,46 +255,51 @@ pub async fn from_origin(
 					Visit::Done => break,
 					Visit::Skip => continue,
 					Visit::Find(dir) => {
+						let found_before = ignore_files.len();
+
 						// Attempt to find a .ignore file in the directory
-						if discover_file(
+						discover_file(
 							&mut ignore_files,
 							&mut errors,
 							Some(dir.clone()),
 							None,
 							dir.join(".ignore"),
 						)
-						.await
-						{
-							dirs.add_last_file_to_filter(&ignore_files, &mut errors)
-								.await;
-						}
+						.await;
 
 						// Attempt to find a .gitignore file in the directory
-						if discover_file(
+						discover_file(
 							&mut ignore_files,
 							&mut errors,
 							Some(dir.clone()),
 							Some(ProjectType::Git),
 							dir.join(".gitignore"),
 						)
-						.await
-						{
-							dirs.add_last_file_to_filter(&ignore_files, &mut errors)
-								.await;
-						}
+						.await;
 
 						// Attempt to find a .hgignore file in the directory
-						if discover_file(
+						discover_file(
 							&mut ignore_files,
 							&mut errors,
 							Some(dir.clone()),
 							Some(ProjectType::Mercurial),
 							dir.join(".hgignore"),
 						)
-						.await
-						{
-							dirs.add_last_file_to_filter(&ignore_files, &mut errors)
-								.await;
+						.await;
+
+						// The filter lets rules added later win, so add the files that take
+						// precedence last. The explicit ignores win over the files in the origin.
+						for file in ignore_files[found_before..].iter().rev() {
+							dirs.add_file_to_filter(file, &mut errors).await;
+						}
+						if dir == dirs.base {
+							for file in ignore_files[..explicit_count].iter().rev() {
+								dirs.add_file_to_filter(file, &mut errors).await;
+							}
+							// Never enter these, whatever the files say.
+							if let Err(err) = add_vcs_ignores(&mut dirs.filter, &dirs.base) {
+								errors.push(Error::new(ErrorKind::Other, err));
+							}
 						}
 					}
 				}
@@ -481,11 +486,20 @@ async fn find_file(path: PathBuf) -> Result<Option<PathBuf>, Error> {
 	}
 }
 
+/// Leaves out the metadata directories of version control systems in `base`.
+fn add_vcs_ignores(filter: &mut IgnoreFilter, base: &PathBuf) -> Result<(), crate::Error> {
+	let ignores: Vec<_> = VCS_DIR_NAMES
+		.iter()
+		.map(|directory| format!("/{directory}"))
+		.collect();
+	let ignores: Vec<_> = ignores.iter().map(String::as_str).collect();
+	filter.add_globs(&ignores, Some(base))
+}
+
 #[derive(Debug)]
 struct DirTourist {
 	base: PathBuf,
 	to_visit: Vec<PathBuf>,
-	to_skip: HashSet<PathBuf>,
 	to_explicitly_watch: HashSet<PathBuf>,
 	pub errors: Vec<std::io::Error>,
 	filter: IgnoreFilter,
@@ -510,19 +524,11 @@ impl DirTourist {
 			.await
 			.map_err(|err| Error::new(ErrorKind::Other, err))?;
 
-		let vcs_ignores: Vec<_> = VCS_DIR_NAMES
-			.iter()
-			.map(|directory| format!("/{directory}"))
-			.collect();
-		let vcs_ignores: Vec<_> = vcs_ignores.iter().map(String::as_str).collect();
-		filter
-			.add_globs(&vcs_ignores, Some(&base))
-			.map_err(|err| Error::new(ErrorKind::Other, err))?;
+		add_vcs_ignores(&mut filter, &base).map_err(|err| Error::new(ErrorKind::Other, err))?;
 
 		Ok(Self {
 			to_visit: vec![base.clone()],
 			base,
-			to_skip: HashSet::new(),
 			to_explicitly_watch: watch_files.iter().cloned().collect(),
 			errors: Vec::new(),
 			filter,
@@ -541,14 +547,10 @@ impl DirTourist {
 	#[allow(clippy::future_not_send)]
 	#[tracing::instrument(skip(self), level = "trace")]
 	async fn visit_path(&mut self, path: PathBuf) -> Visit {
-		if self.must_skip(&path) {
-			trace!("in skip list");
-			return Visit::Skip;
-		}
-
+		// Directories below this one are only added to the list further down, so returning early
+		// leaves them all out.
 		if !self.filter.check_dir(&path) {
-			trace!(?path, "path is ignored, adding to skip list");
-			self.skip(path);
+			trace!(?path, "path is ignored, skipping");
 			return Visit::Skip;
 		}
 
@@ -566,7 +568,6 @@ impl DirTourist {
 			trace!(?path, ?self.to_explicitly_watch, "including path; it starts with one of the explicitly watched paths");
 		} else {
 			trace!(?path, ?self.to_explicitly_watch, "excluding path; it did not start with any of explicitly watched paths");
-			self.skip(path);
 			return Visit::Skip;
 		}
 
@@ -590,20 +591,11 @@ impl DirTourist {
 			let path = entry.path();
 			let _span = trace_span!("dir_entry", ?path).entered();
 
-			if self.must_skip(&path) {
-				trace!("in skip list");
-				continue;
-			}
-
 			match entry.file_type().await {
 				Ok(ft) => {
 					if ft.is_dir() {
-						if !self.filter.check_dir(&path) {
-							trace!("path is ignored, adding to skip list");
-							self.skip(path);
-							continue;
-						}
-
+						// This directory's own ignore files aren't loaded yet, and may un-ignore the
+						// path, so it's only checked against the filter once it's visited.
 						trace!("found a dir, adding to list");
 						self.to_visit.push(path);
 					} else {
@@ -611,9 +603,8 @@ impl DirTourist {
 					}
 				}
 				Err(err) => {
-					trace!("failed to read filetype, adding to skip list: {}", err);
+					trace!("failed to read filetype, skipping: {}", err);
 					self.errors.push(err);
-					self.skip(path);
 				}
 			}
 		}
@@ -621,38 +612,9 @@ impl DirTourist {
 		Visit::Find(path)
 	}
 
-	pub fn skip(&mut self, path: PathBuf) {
-		let check_path = path.as_path();
-		self.to_visit.retain(|p| !p.starts_with(check_path));
-		self.to_skip.insert(path);
-	}
-
-	pub(crate) async fn add_last_file_to_filter(
-		&mut self,
-		files: &[IgnoreFile],
-		errors: &mut Vec<Error>,
-	) {
-		if let Some(ig) = files.last() {
-			if let Err(err) = self.filter.add_file(ig).await {
-				errors.push(Error::new(ErrorKind::Other, err));
-			}
+	pub(crate) async fn add_file_to_filter(&mut self, file: &IgnoreFile, errors: &mut Vec<Error>) {
+		if let Err(err) = self.filter.add_file(file).await {
+			errors.push(Error::new(ErrorKind::Other, err));
 		}
-	}
-
-	fn must_skip(&self, mut path: &Path) -> bool {
-		if self.to_skip.contains(path) {
-			return true;
-		}
-		while let Some(parent) = path.parent() {
-			if parent == self.base {
-				break;
-			}
-			if self.to_skip.contains(parent) {
-				return true;
-			}
-			path = parent;
-		}
-
-		false
 	}
 }
