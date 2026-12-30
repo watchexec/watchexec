@@ -1571,6 +1571,8 @@ dependencies = [
  "miette",
  "normalize-path",
  "project-origins",
+ "regex",
+ "regex-syntax",
  "thiserror",
  "tokio",
  "tracing",

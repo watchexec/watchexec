@@ -11,6 +11,7 @@
 - Fix: rules that `ignore` couldn't read, such as `foo{` or `foo\`, and files that aren't UTF-8 are no longer an error. Like for Git, they don't stop the other rules from working.
 - Fix: braces in ignore files are only braces, as in Git. `*.{js,css}` doesn't match `a.js`.
 - Fix: `IgnoreFilter::match_path()` no longer panics if a folder next to the path, whose name is the start of the path's, has rules.
+- Fix: read the ignore files of Mercurial, Bazaar, Darcs, and Fossil in their own syntax, instead of as if they were Git's. This goes by `IgnoreFile::applies_to`.
 
 ## v3.0.10 (2026-12-28)
 ## v3.0.9 (2026-12-09)

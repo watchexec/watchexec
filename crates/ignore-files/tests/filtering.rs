@@ -4,6 +4,7 @@ use std::path::Path;
 
 use helpers::ignore_tests::*;
 use ignore_files::{IgnoreFilter, Match};
+use project_origins::ProjectType;
 
 fn path_is_ignored(filter: &IgnoreFilter, path: &Path, is_dir: bool) -> bool {
 	matches!(
@@ -504,4 +505,63 @@ async fn from_environment_prefers_app_ignore_over_git() {
 	let filter = filt(root.to_str().unwrap(), &files).await;
 	filter.file_does_pass(root.join("keep.log").to_str().unwrap());
 	filter.file_doesnt_pass(root.join("other.log").to_str().unwrap());
+}
+
+#[tokio::test]
+async fn other_systems_are_read_in_their_own_syntax() {
+	for (project_type, name, content, ignored, passing) in [
+		(
+			ProjectType::Mercurial,
+			".hgignore",
+			"^build/\n\\.o$\n^core\\.[0-9]+$\n",
+			&["build/a", "sub/a.o", "x.o/below", "core.12"][..],
+			&["sub/build/a", "a.old", "core.x"][..],
+		),
+		(
+			ProjectType::Bazaar,
+			".bzrignore",
+			"!keep.o\n*.o\n./tags\n",
+			&["sub/a.o", "tags"],
+			&["sub/keep.o", "sub/tags"],
+		),
+		(
+			ProjectType::Darcs,
+			"_darcs/prefs/boring",
+			"(^|/)CVS($|/)\n",
+			&["CVS", "sub/CVS/a"],
+			&["CVSx"],
+		),
+		(
+			ProjectType::Fossil,
+			".fossil-settings/ignore-glob",
+			"*.o,src/*.c\n",
+			&["sub/a.o", "src/sub/a.c"],
+			&["a.c"],
+		),
+	] {
+		let dir = TempDir::new("systems");
+		let root = &dir.0;
+		let path = root.join(name);
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(path, content).unwrap();
+
+		let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+		assert!(errors.is_empty(), "{errors:?}");
+		assert_eq!(files.len(), 1);
+		assert_eq!(files[0].applies_to, Some(project_type));
+
+		let filter = filt(root.to_str().unwrap(), &files).await;
+		for path in ignored {
+			assert!(
+				path_is_ignored(&filter, &root.join(path), false),
+				"{name}: {path}"
+			);
+		}
+		for path in passing {
+			assert!(
+				!path_is_ignored(&filter, &root.join(path), false),
+				"{name}: {path}"
+			);
+		}
+	}
 }

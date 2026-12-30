@@ -29,6 +29,8 @@ mod error;
 pub use filter::*;
 mod filter;
 
+mod formats;
+
 /// Directory names treated as version-control metadata.
 ///
 /// Used internally for ignore-file discovery. Reuse this list when ignoring VCS metadata to

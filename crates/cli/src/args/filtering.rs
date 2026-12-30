@@ -115,11 +115,9 @@ pub struct FilteringArgs {
 	/// VCS is discovered to be in use for the project/origin. For example, a .bzrignore in a Git
 	/// repository will be discarded.
 	///
-	/// All of these files are read as Git ignore patterns, whichever tool they belong to. Other
-	/// syntaxes are not supported, so Mercurial and Darcs regular expressions, Mercurial 'syntax:'
-	/// lines, and Fossil's comma-separated globs will not match as they would in those tools. To
-	/// work around this, use '--no-vcs-ignore' and write the patterns in Git ignore syntax to a
-	/// file passed with '--ignore-file'.
+	/// Each file is read in the syntax of the tool it belongs to, and '.ignore' files as Git ignore
+	/// patterns. In Mercurial's files, 'include:' and 'subinclude:' are not supported, and neither
+	/// are regular expressions with look-around or backreferences: these rules are left out.
 	#[arg(
 		long,
 		help_heading = OPTSET_FILTERING,
@@ -142,7 +140,8 @@ pub struct FilteringArgs {
 	///   - Watchexec: the first found of $XDG_CONFIG_HOME/watchexec/ignore, %APPDATA%/watchexec/ignore, %USERPROFILE%/.watchexec/ignore, $HOME/.watchexec/ignore.
 	///
 	/// Like for project files, Git and Bazaar global files will only be used for the corresponding
-	/// VCS as used in the project, and all of these files are read as Git ignore patterns.
+	/// VCS as used in the project. Bazaar's file is read in its own syntax, and all others as Git
+	/// ignore patterns.
 	#[arg(
 		long,
 		help_heading = OPTSET_FILTERING,

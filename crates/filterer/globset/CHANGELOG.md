@@ -5,6 +5,7 @@
 - Add `GlobsetFilterer::legacy_match()`, to warn when a filter like `*/file` matches `file` in the project origin, which will stop working ([#258](https://github.com/watchexec/watchexec/issues/258))
 - Implement `Filterer::precheck_event`, so unwanted filesystem events are never queued.
 - Fix: ignore files are read like Git reads them. Rules that couldn't be read are no longer an error. Filter and ignore globs don't change.
+- Fix: the ignore files of Mercurial, Bazaar, Darcs, and Fossil are read in their own syntax.
 
 ## v8.0.9 (2026-12-28)
 ## v8.0.8 (2026-12-10)

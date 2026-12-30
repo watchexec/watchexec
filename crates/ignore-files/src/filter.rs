@@ -6,17 +6,42 @@ use std::{
 
 use futures::stream::{FuturesOrdered, StreamExt};
 use gix_glob::{pattern, wildmatch, Pattern};
+use project_origins::ProjectType;
 use tokio::fs::{canonicalize, read};
 use tracing::{trace, trace_span};
 
-use crate::{simplify_path, Error, IgnoreFile};
+use crate::{
+	formats::{translate, Matcher as Translation, Translated},
+	simplify_path, Error, IgnoreFile,
+};
 
 /// A rule from an ignore file, or added with [`IgnoreFilter::add_globs()`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Glob {
-	pattern: Pattern,
+	matcher: Matcher,
+	/// What was in the file, if that wasn't for Git.
+	text: Option<Box<str>>,
+	is_whitelist: bool,
 	from: Arc<Path>,
 }
+
+#[derive(Clone, Debug)]
+enum Matcher {
+	Git(Pattern),
+	/// One rule of another system can need several patterns, or none if it can't match anything.
+	Several(Box<[Pattern]>),
+	Regex(regex::bytes::Regex),
+}
+
+impl PartialEq for Glob {
+	fn eq(&self, other: &Self) -> bool {
+		self.original() == other.original()
+			&& self.is_whitelist == other.is_whitelist
+			&& self.from == other.from
+	}
+}
+
+impl Eq for Glob {}
 
 impl Glob {
 	/// The folder that the rule applies in.
@@ -27,25 +52,52 @@ impl Glob {
 
 	/// The rule as it could be written in an ignore file.
 	///
-	/// This can differ from what was in the file, for example in the escaping at the start.
+	/// This can differ from what was in the file, for example in the escaping at the start. Rules from
+	/// ignore files of other systems than Git are in the syntax of that system.
 	#[must_use]
 	pub fn original(&self) -> String {
-		self.pattern.to_string()
+		match (&self.text, &self.matcher) {
+			(None, Matcher::Git(pattern)) => pattern.to_string(),
+			(text, _) => text.as_deref().unwrap_or_default().into(),
+		}
 	}
 
-	/// Whether the rule starts with a `!`.
+	/// Whether the rule is an exception, which starts with a `!`.
 	#[must_use]
-	pub fn is_whitelist(&self) -> bool {
-		self.pattern.is_negative()
+	pub const fn is_whitelist(&self) -> bool {
+		self.is_whitelist
 	}
 
 	/// Whether the rule is only for directories.
 	#[must_use]
-	pub const fn is_only_dir(&self) -> bool {
-		self.pattern.mode.contains(pattern::Mode::MUST_BE_DIR)
+	pub fn is_only_dir(&self) -> bool {
+		let is_only_dir = |pattern: &Pattern| pattern.mode.contains(pattern::Mode::MUST_BE_DIR);
+		match &self.matcher {
+			Matcher::Git(pattern) => is_only_dir(pattern),
+			Matcher::Several(patterns) => !patterns.is_empty() && patterns.iter().all(is_only_dir),
+			Matcher::Regex(_) => false,
+		}
 	}
 
-	fn as_match(&self) -> Match<'_> {
+	/// `path` is relative, with slashes, and its last name starts at `name`.
+	fn is_match(&self, path: &[u8], name: Option<usize>, is_dir: bool) -> bool {
+		let is_match = |pattern: &Pattern| {
+			pattern.matches_repo_relative_path(
+				path.into(),
+				name,
+				Some(is_dir),
+				pattern::Case::Sensitive,
+				wildmatch::Mode::NO_MATCH_SLASH_LITERAL,
+			)
+		};
+		match &self.matcher {
+			Matcher::Git(pattern) => is_match(pattern),
+			Matcher::Several(patterns) => patterns.iter().any(is_match),
+			Matcher::Regex(regex) => regex.is_match(path),
+		}
+	}
+
+	const fn as_match(&self) -> Match<'_> {
 		if self.is_whitelist() {
 			Match::Whitelist(self)
 		} else {
@@ -114,8 +166,36 @@ impl Scope {
 	}
 
 	/// Adds rules after the others, so that these take precedence.
-	fn add(&mut self, applies_in: &Path, content: &[u8]) {
+	fn add(&mut self, applies_in: &Path, applies_to: Option<ProjectType>, content: &[u8]) {
 		let from: Arc<Path> = applies_in.into();
+		if let Some(rules) = translate(applies_to, content) {
+			self.globs.extend(rules.into_iter().map(|rule| {
+				trace!(?rule, "adding rule of another system");
+				let Translated {
+					text,
+					ignores,
+					matcher,
+				} = rule;
+				Glob {
+					matcher: match matcher {
+						Translation::Regex(regex) => Matcher::Regex(regex),
+						Translation::Git(lines) => Matcher::Several(
+							lines
+								.iter()
+								.filter_map(|line| {
+									Pattern::from_bytes_without_negation(line.as_bytes())
+								})
+								.collect(),
+						),
+					},
+					text: Some(text.into()),
+					is_whitelist: !ignores,
+					from: from.clone(),
+				}
+			}));
+			return;
+		}
+
 		// Git doesn't have "precious" files, which are the other syntax that gix knows.
 		let support_precious = false;
 		self.globs
@@ -123,7 +203,9 @@ impl Scope {
 				gix_ignore::parse(content, support_precious).map(|(pattern, line, _)| {
 					trace!(%line, ?pattern, "adding ignore line");
 					Glob {
-						pattern,
+						is_whitelist: pattern.is_negative(),
+						matcher: Matcher::Git(pattern),
+						text: None,
 						from: from.clone(),
 					}
 				}),
@@ -136,15 +218,7 @@ impl Scope {
 		self.globs
 			.iter()
 			.rev()
-			.find(|glob| {
-				glob.pattern.matches_repo_relative_path(
-					path.into(),
-					name,
-					Some(is_dir),
-					pattern::Case::Sensitive,
-					wildmatch::Mode::NO_MATCH_SLASH_LITERAL,
-				)
-			})
+			.find(|glob| glob.is_match(path, name, is_dir))
 			.map_or(Match::None, Glob::as_match)
 	}
 
@@ -169,7 +243,8 @@ impl Scope {
 /// with a project origin and a list of ignore files, and new ignore files can be added later
 /// (unless [`finish`](IgnoreFilter::finish()) is called).
 ///
-/// All ignore files are read as Git reads a `.gitignore`. Like for Git, there are no errors in the
+/// Files which [apply to](IgnoreFile::applies_to) Mercurial, Bazaar, Darcs, or Fossil are read as these
+/// systems read them. All others are read as Git reads a `.gitignore`. There are no errors in the
 /// syntax: a rule that doesn't make sense is a rule that doesn't match anything.
 ///
 /// Files are read only when construction or a mutation method is called. The filter does not monitor
@@ -240,8 +315,6 @@ impl IgnoreFilter {
 			trace!("found {} errors", errors.len());
 			return Err(Error::Multi(errors));
 		}
-
-		// TODO: different parser/adapter for non-git-syntax ignore files?
 
 		let mut filter = Self::with_origin(origin);
 
@@ -324,7 +397,7 @@ impl IgnoreFilter {
 				.entry(applies_in.clone())
 				.or_insert_with(|| Scope::new(applies_in.clone()))
 		};
-		scope.add(&applies_in, content);
+		scope.add(&applies_in, file.applies_to, content);
 	}
 
 	fn match_path_in_scopes(&self, path: &Path, is_dir: bool, include_parents: bool) -> Match<'_> {
