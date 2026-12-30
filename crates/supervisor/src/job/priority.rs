@@ -106,22 +106,26 @@ pub struct Timer {
 	pub until: Instant,
 	pub done: Flag,
 	pub is_restart: bool,
+	/// The process group which is being stopped, if the command has its own.
+	pub group: Option<u32>,
 }
 
 impl Timer {
-	pub fn stop(grace: Duration, done: Flag) -> Self {
+	pub fn stop(grace: Duration, done: Flag, group: Option<u32>) -> Self {
 		Self {
 			until: Instant::now() + grace,
 			done,
 			is_restart: false,
+			group,
 		}
 	}
 
-	pub fn restart(grace: Duration, done: Flag) -> Self {
+	pub fn restart(grace: Duration, done: Flag, group: Option<u32>) -> Self {
 		Self {
 			until: Instant::now() + grace,
 			done,
 			is_restart: true,
+			group,
 		}
 	}
 

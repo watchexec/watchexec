@@ -83,8 +83,9 @@ pub fn start_job(command: Arc<Command>) -> (Job, JoinHandle<()>) {
 
 			'main: loop {
 				running_flag.store(command_state.is_running(), Ordering::Relaxed);
+				let stopping_group = stop_timer.as_ref().and_then(|timer: &Timer| timer.group);
 				select! {
-					result = command_state.wait(), if command_state.is_running() => {
+					result = command_state.wait(stopping_group), if command_state.is_running() => {
 						trace!(?result, ?command_state, "got wait result");
 						match async {
 							#[cfg(test)] eprintln!("[{:?}] waited: {result:?}", Instant::now());
@@ -278,10 +279,11 @@ pub fn start_job(command: Arc<Command>) -> (Job, JoinHandle<()>) {
 										#[cfg(unix)]
 										resume_paused_command(&mut paused, &mut command_state);
 										if let CommandState::Running { child, .. } = &mut command_state {
+											let group = process_group(&command, child);
 											try_with_handler!(signal_child(signal, child).await);
 
 											trace!(?grace, "setting up graceful stop timer");
-											stop_timer.replace(Timer::stop(grace, done));
+											stop_timer.replace(Timer::stop(grace, done, group));
 											return Loop::Skip;
 										}
 										trace!("child isn't running, skip");
@@ -350,10 +352,11 @@ pub fn start_job(command: Arc<Command>) -> (Job, JoinHandle<()>) {
 									#[cfg(unix)]
 									resume_paused_command(&mut paused, &mut command_state);
 									if let CommandState::Running { child, .. } = &mut command_state {
+										let group = process_group(&command, child);
 										try_with_handler!(signal_child(signal, child).await);
 
 										trace!(?grace, "setting up graceful stop timer");
-										stop_timer.replace(Timer::restart(grace, done.clone()));
+										stop_timer.replace(Timer::restart(grace, done.clone(), group));
 										trace!("setting up graceful restart flag");
 										on_end_restart = Some(done);
 										return Loop::Skip;
@@ -392,6 +395,9 @@ pub fn start_job(command: Arc<Command>) -> (Job, JoinHandle<()>) {
 											done.raise();
 										}
 									}
+
+									// This is that restart, so there's none left to do once the new run ends.
+									on_end_restart = None;
 
 									let mut spawnable = command.to_spawnable();
 									previous_run = Some(command_state.reset());
@@ -977,6 +983,24 @@ fn pause_watch_loop(pid: i32, cancel: Flag, tx: tokio::sync::mpsc::UnboundedSend
 		}
 
 		std::thread::sleep(Duration::from_millis(50));
+	}
+}
+
+/// The process group of a running child, if it leads its own.
+///
+/// This has to be asked before waiting on the child, as its PID isn't available afterwards.
+///
+/// On Windows, the child is in a job object instead, and waiting on it covers the whole job.
+#[cfg_attr(not(test), allow(clippy::needless_pass_by_ref_mut))]
+fn process_group(
+	command: &Command,
+	#[cfg(not(test))] child: &mut Box<dyn process_wrap::tokio::ChildWrapper>,
+	#[cfg(test)] child: &mut super::TestChild,
+) -> Option<u32> {
+	if cfg!(unix) && (command.options.grouped || command.options.session) {
+		child.id()
+	} else {
+		None
 	}
 }
 
