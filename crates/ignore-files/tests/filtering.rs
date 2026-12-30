@@ -320,6 +320,49 @@ async fn discovery_does_not_enter_ignored_directories() {
 }
 
 #[tokio::test]
+async fn discovery_enters_directories_by_the_same_precedence() {
+	let dir = TempDir::new("discovery-precedence");
+	let root = &dir.0;
+	let explicit = root.join("explicit.ignore");
+	std::fs::write(&explicit, "!by-explicit\n").unwrap();
+	std::fs::write(root.join(".ignore"), "!by-ignore\nby-explicit\n").unwrap();
+	std::fs::write(root.join(".gitignore"), "by-ignore\nby-explicit\n").unwrap();
+	for name in ["by-ignore", "by-explicit"] {
+		std::fs::create_dir(root.join(name)).unwrap();
+		std::fs::write(root.join(name).join(".gitignore"), "*.log\n").unwrap();
+	}
+
+	let args = ignore_files::IgnoreFilesFromOriginArgs::new(root, vec![], vec![explicit]).unwrap();
+	let (files, errors) = ignore_files::from_origin(args).await;
+	assert!(errors.is_empty(), "{errors:?}");
+
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	for name in ["by-ignore", "by-explicit"] {
+		let dir = root.join(name);
+		filter.file_does_pass(dir.join("file").to_str().unwrap());
+		filter.file_doesnt_pass(dir.join("file.log").to_str().unwrap());
+	}
+}
+
+#[tokio::test]
+async fn discovery_never_enters_vcs_directories() {
+	let dir = TempDir::new("discovery-vcs");
+	let root = &dir.0;
+	let explicit = root.join("explicit.ignore");
+	std::fs::create_dir_all(root.join(".git/below")).unwrap();
+	std::fs::write(root.join(".git/below/.gitignore"), "a\n").unwrap();
+	std::fs::write(&explicit, "!*\n").unwrap();
+	std::fs::write(root.join(".gitignore"), "!*\n").unwrap();
+
+	let args =
+		ignore_files::IgnoreFilesFromOriginArgs::new(root, vec![], vec![explicit.clone()]).unwrap();
+	let (files, errors) = ignore_files::from_origin(args).await;
+	assert!(errors.is_empty(), "{errors:?}");
+	let files: Vec<_> = files.into_iter().map(|file| file.path).collect();
+	assert_eq!(files, [explicit, root.join(".gitignore")]);
+}
+
+#[tokio::test]
 async fn explicit_ignore_files_follow_ripgrep_order() {
 	let dir = TempDir::new("explicit-order");
 	let root = &dir.0;

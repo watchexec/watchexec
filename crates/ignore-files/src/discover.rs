@@ -255,46 +255,51 @@ pub async fn from_origin(
 					Visit::Done => break,
 					Visit::Skip => continue,
 					Visit::Find(dir) => {
+						let found_before = ignore_files.len();
+
 						// Attempt to find a .ignore file in the directory
-						if discover_file(
+						discover_file(
 							&mut ignore_files,
 							&mut errors,
 							Some(dir.clone()),
 							None,
 							dir.join(".ignore"),
 						)
-						.await
-						{
-							dirs.add_last_file_to_filter(&ignore_files, &mut errors)
-								.await;
-						}
+						.await;
 
 						// Attempt to find a .gitignore file in the directory
-						if discover_file(
+						discover_file(
 							&mut ignore_files,
 							&mut errors,
 							Some(dir.clone()),
 							Some(ProjectType::Git),
 							dir.join(".gitignore"),
 						)
-						.await
-						{
-							dirs.add_last_file_to_filter(&ignore_files, &mut errors)
-								.await;
-						}
+						.await;
 
 						// Attempt to find a .hgignore file in the directory
-						if discover_file(
+						discover_file(
 							&mut ignore_files,
 							&mut errors,
 							Some(dir.clone()),
 							Some(ProjectType::Mercurial),
 							dir.join(".hgignore"),
 						)
-						.await
-						{
-							dirs.add_last_file_to_filter(&ignore_files, &mut errors)
-								.await;
+						.await;
+
+						// The filter lets rules added later win, so add the files that take
+						// precedence last. The explicit ignores win over the files in the origin.
+						for file in ignore_files[found_before..].iter().rev() {
+							dirs.add_file_to_filter(file, &mut errors).await;
+						}
+						if dir == dirs.base {
+							for file in ignore_files[..explicit_count].iter().rev() {
+								dirs.add_file_to_filter(file, &mut errors).await;
+							}
+							// Never enter these, whatever the files say.
+							if let Err(err) = add_vcs_ignores(&mut dirs.filter, &dirs.base) {
+								errors.push(Error::new(ErrorKind::Other, err));
+							}
 						}
 					}
 				}
@@ -481,6 +486,16 @@ async fn find_file(path: PathBuf) -> Result<Option<PathBuf>, Error> {
 	}
 }
 
+/// Leaves out the metadata directories of version control systems in `base`.
+fn add_vcs_ignores(filter: &mut IgnoreFilter, base: &PathBuf) -> Result<(), crate::Error> {
+	let ignores: Vec<_> = VCS_DIR_NAMES
+		.iter()
+		.map(|directory| format!("/{directory}"))
+		.collect();
+	let ignores: Vec<_> = ignores.iter().map(String::as_str).collect();
+	filter.add_globs(&ignores, Some(base))
+}
+
 #[derive(Debug)]
 struct DirTourist {
 	base: PathBuf,
@@ -510,14 +525,7 @@ impl DirTourist {
 			.await
 			.map_err(|err| Error::new(ErrorKind::Other, err))?;
 
-		let vcs_ignores: Vec<_> = VCS_DIR_NAMES
-			.iter()
-			.map(|directory| format!("/{directory}"))
-			.collect();
-		let vcs_ignores: Vec<_> = vcs_ignores.iter().map(String::as_str).collect();
-		filter
-			.add_globs(&vcs_ignores, Some(&base))
-			.map_err(|err| Error::new(ErrorKind::Other, err))?;
+		add_vcs_ignores(&mut filter, &base).map_err(|err| Error::new(ErrorKind::Other, err))?;
 
 		Ok(Self {
 			to_visit: vec![base.clone()],
@@ -623,15 +631,9 @@ impl DirTourist {
 		self.to_skip.insert(path);
 	}
 
-	pub(crate) async fn add_last_file_to_filter(
-		&mut self,
-		files: &[IgnoreFile],
-		errors: &mut Vec<Error>,
-	) {
-		if let Some(ig) = files.last() {
-			if let Err(err) = self.filter.add_file(ig).await {
-				errors.push(Error::new(ErrorKind::Other, err));
-			}
+	pub(crate) async fn add_file_to_filter(&mut self, file: &IgnoreFile, errors: &mut Vec<Error>) {
+		if let Err(err) = self.filter.add_file(file).await {
+			errors.push(Error::new(ErrorKind::Other, err));
 		}
 	}
 
