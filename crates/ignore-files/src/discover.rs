@@ -10,7 +10,7 @@ use gix_config::{path::interpolate::Context as InterpolateContext, File, Path as
 use miette::{bail, Result};
 use normalize_path::NormalizePath;
 use project_origins::ProjectType;
-use tokio::fs::{canonicalize, metadata, read_dir};
+use tokio::fs::{canonicalize, metadata, read, read_dir};
 use tracing::{trace, trace_span};
 
 use crate::{IgnoreFile, IgnoreFilter, VCS_DIR_NAMES};
@@ -115,6 +115,7 @@ impl From<&Path> for IgnoreFilesFromOriginArgs {
 /// This considers:
 /// - Git ignore files (`.gitignore`)
 /// - Mercurial ignore files (`.hgignore`) in the `path` directory, and in the root of repositories below
+/// - Darcs ignore files (`_darcs/prefs/boring`, and the file set as `boringfile` in `_darcs/prefs/prefs`)
 /// - Tool-generic `.ignore` files
 /// - `.git/info/exclude` files in the `path` directory only
 /// - Git configurable project ignore files (with `core.excludesFile` in `.git/config`)
@@ -191,6 +192,21 @@ pub async fn from_origin(
 		origin.join("_darcs/prefs/boring"),
 	)
 	.await;
+
+	match darcs_boringfile(origin).await {
+		Err(err) => errors.push(err),
+		Ok(None) => {}
+		Ok(Some(path)) => {
+			discover_file(
+				&mut ignore_files,
+				&mut errors,
+				Some(origin.clone()),
+				Some(ProjectType::Darcs),
+				path,
+			)
+			.await;
+		}
+	}
 
 	discover_file(
 		&mut ignore_files,
@@ -478,6 +494,25 @@ pub async fn discover_file(
 			true
 		}
 	}
+}
+
+/// The file that's set with `darcs setpref boringfile`, which usually is one in the repository.
+///
+/// Darcs reads it as well as `_darcs/prefs/boring`, though its documentation says that it's instead.
+async fn darcs_boringfile(origin: &Path) -> Result<Option<PathBuf>, Error> {
+	let Some(preferences) = find_file(origin.join("_darcs/prefs/prefs")).await? else {
+		return Ok(None);
+	};
+	let preferences = read(preferences).await?;
+	let preferences = String::from_utf8_lossy(&preferences);
+	let mut files = preferences
+		.lines()
+		.filter_map(|line| line.strip_prefix("boringfile "));
+	Ok(match (files.next(), files.next()) {
+		(Some(file), None) if !file.trim().is_empty() => Some(origin.join(file)),
+		// Like Darcs, use none if it's set more than once.
+		_ => None,
+	})
 }
 
 async fn is_dir(path: &Path) -> bool {

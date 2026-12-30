@@ -585,3 +585,40 @@ async fn only_the_hgignore_in_the_root_of_a_repository_is_used() {
 		[root.join(".hgignore"), root.join("repository/.hgignore")]
 	);
 }
+
+#[tokio::test]
+async fn the_darcs_boringfile_is_used() {
+	let dir = TempDir::new("boringfile");
+	let root = &dir.0;
+	let preferences = root.join("_darcs/prefs");
+	std::fs::create_dir_all(&preferences).unwrap();
+	std::fs::write(preferences.join("boring"), "\\.o$\n").unwrap();
+	std::fs::write(root.join(".boring"), "(^|/)build($|/)\n").unwrap();
+	std::fs::write(root.join("my boring"), "a\n").unwrap();
+
+	let boring = preferences.join("boring");
+	for (content, expected) in [
+		("test make\nboringfile .boring\n", Some(".boring")),
+		("boringfile my boring\r\n", Some("my boring")),
+		("boringfile missing\n", None),
+		("boringfile \n", None),
+		("boringfiles .boring\n", None),
+		("boringfile .boring\nboringfile my boring\n", None),
+	] {
+		std::fs::write(preferences.join("prefs"), content).unwrap();
+		let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+		assert!(errors.is_empty(), "{errors:?}");
+		let files: Vec<_> = files.into_iter().map(|file| file.path).collect();
+		let expected: Vec<_> = std::iter::once(boring.clone())
+			.chain(expected.map(|name| root.join(name)))
+			.collect();
+		assert_eq!(files, expected, "{content:?}");
+	}
+
+	std::fs::write(preferences.join("prefs"), "boringfile .boring\n").unwrap();
+	let (files, _) = ignore_files::from_origin(root.as_path()).await;
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_doesnt_pass(root.join("sub/build/a").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("a.o").to_str().unwrap());
+	filter.file_does_pass(root.join("builds").to_str().unwrap());
+}

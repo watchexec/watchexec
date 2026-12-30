@@ -13,6 +13,7 @@
 - Fix: `IgnoreFilter::match_path()` no longer panics if a folder next to the path, whose name is the start of the path's, has rules.
 - Fix: read the ignore files of Mercurial, Bazaar, Darcs, and Fossil in their own syntax, instead of as if they were Git's. This goes by `IgnoreFile::applies_to`.
 - Fix: only find the `.hgignore` in the project origin and in the root of Mercurial repositories, like Mercurial. Those in other folders aren't used any more.
+- Also find the file that is set with `darcs setpref boringfile` ([#898](https://github.com/watchexec/watchexec/issues/898)).
 
 ## v3.0.10 (2026-12-28)
 ## v3.0.9 (2026-12-09)
