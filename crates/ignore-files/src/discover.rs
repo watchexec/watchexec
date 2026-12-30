@@ -598,12 +598,8 @@ impl DirTourist {
 			match entry.file_type().await {
 				Ok(ft) => {
 					if ft.is_dir() {
-						if !self.filter.check_dir(&path) {
-							trace!("path is ignored, adding to skip list");
-							self.skip(path);
-							continue;
-						}
-
+						// This directory's own ignore files aren't loaded yet, and may un-ignore the
+						// path, so it's only checked against the filter once it's visited.
 						trace!("found a dir, adding to list");
 						self.to_visit.push(path);
 					} else {

@@ -288,6 +288,38 @@ async fn discovery_order_decides_precedence() {
 }
 
 #[tokio::test]
+async fn discovery_enters_directories_that_a_nearer_file_unignores() {
+	let dir = TempDir::new("discovery-unignored");
+	let root = &dir.0;
+	std::fs::create_dir_all(root.join("sub/build")).unwrap();
+	std::fs::write(root.join(".gitignore"), "build\n").unwrap();
+	std::fs::write(root.join("sub/.gitignore"), "!build\n").unwrap();
+	std::fs::write(root.join("sub/build/.gitignore"), "*.log\n").unwrap();
+
+	let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+	assert!(errors.is_empty(), "{errors:?}");
+
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	filter.file_does_pass(root.join("sub/build/file").to_str().unwrap());
+	filter.file_doesnt_pass(root.join("sub/build/file.log").to_str().unwrap());
+}
+
+#[tokio::test]
+async fn discovery_does_not_enter_ignored_directories() {
+	let dir = TempDir::new("discovery-ignored");
+	let root = &dir.0;
+	std::fs::create_dir_all(root.join("sub/build/below")).unwrap();
+	std::fs::write(root.join("sub/.gitignore"), "build\n").unwrap();
+	std::fs::write(root.join("sub/build/.gitignore"), "!*\n").unwrap();
+	std::fs::write(root.join("sub/build/below/.gitignore"), "!*\n").unwrap();
+
+	let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+	assert!(errors.is_empty(), "{errors:?}");
+	let files: Vec<_> = files.into_iter().map(|file| file.path).collect();
+	assert_eq!(files, [root.join("sub/.gitignore")]);
+}
+
+#[tokio::test]
 async fn explicit_ignore_files_follow_ripgrep_order() {
 	let dir = TempDir::new("explicit-order");
 	let root = &dir.0;
