@@ -500,7 +500,6 @@ fn add_vcs_ignores(filter: &mut IgnoreFilter, base: &PathBuf) -> Result<(), crat
 struct DirTourist {
 	base: PathBuf,
 	to_visit: Vec<PathBuf>,
-	to_skip: HashSet<PathBuf>,
 	to_explicitly_watch: HashSet<PathBuf>,
 	pub errors: Vec<std::io::Error>,
 	filter: IgnoreFilter,
@@ -530,7 +529,6 @@ impl DirTourist {
 		Ok(Self {
 			to_visit: vec![base.clone()],
 			base,
-			to_skip: HashSet::new(),
 			to_explicitly_watch: watch_files.iter().cloned().collect(),
 			errors: Vec::new(),
 			filter,
@@ -549,14 +547,10 @@ impl DirTourist {
 	#[allow(clippy::future_not_send)]
 	#[tracing::instrument(skip(self), level = "trace")]
 	async fn visit_path(&mut self, path: PathBuf) -> Visit {
-		if self.must_skip(&path) {
-			trace!("in skip list");
-			return Visit::Skip;
-		}
-
+		// Directories below this one are only added to the list further down, so returning early
+		// leaves them all out.
 		if !self.filter.check_dir(&path) {
-			trace!(?path, "path is ignored, adding to skip list");
-			self.skip(path);
+			trace!(?path, "path is ignored, skipping");
 			return Visit::Skip;
 		}
 
@@ -574,7 +568,6 @@ impl DirTourist {
 			trace!(?path, ?self.to_explicitly_watch, "including path; it starts with one of the explicitly watched paths");
 		} else {
 			trace!(?path, ?self.to_explicitly_watch, "excluding path; it did not start with any of explicitly watched paths");
-			self.skip(path);
 			return Visit::Skip;
 		}
 
@@ -598,11 +591,6 @@ impl DirTourist {
 			let path = entry.path();
 			let _span = trace_span!("dir_entry", ?path).entered();
 
-			if self.must_skip(&path) {
-				trace!("in skip list");
-				continue;
-			}
-
 			match entry.file_type().await {
 				Ok(ft) => {
 					if ft.is_dir() {
@@ -615,9 +603,8 @@ impl DirTourist {
 					}
 				}
 				Err(err) => {
-					trace!("failed to read filetype, adding to skip list: {}", err);
+					trace!("failed to read filetype, skipping: {}", err);
 					self.errors.push(err);
-					self.skip(path);
 				}
 			}
 		}
@@ -625,32 +612,9 @@ impl DirTourist {
 		Visit::Find(path)
 	}
 
-	pub fn skip(&mut self, path: PathBuf) {
-		let check_path = path.as_path();
-		self.to_visit.retain(|p| !p.starts_with(check_path));
-		self.to_skip.insert(path);
-	}
-
 	pub(crate) async fn add_file_to_filter(&mut self, file: &IgnoreFile, errors: &mut Vec<Error>) {
 		if let Err(err) = self.filter.add_file(file).await {
 			errors.push(Error::new(ErrorKind::Other, err));
 		}
-	}
-
-	fn must_skip(&self, mut path: &Path) -> bool {
-		if self.to_skip.contains(path) {
-			return true;
-		}
-		while let Some(parent) = path.parent() {
-			if parent == self.base {
-				break;
-			}
-			if self.to_skip.contains(parent) {
-				return true;
-			}
-			path = parent;
-		}
-
-		false
 	}
 }

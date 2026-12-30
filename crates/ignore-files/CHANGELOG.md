@@ -6,6 +6,7 @@
 - Fix: order discovered ignore files by precedence (explicit `--ignore-file` flags with later flags winning, `.ignore` over `.gitignore` over `.git/info/exclude`, and app-specific ignores over global git ignores).
 - Fix: find the ignore files in directories which are ignored by one ignore file, but un-ignored by another that's nearer.
 - Fix: when looking for ignore files, decide which directories to enter by the same precedence as the result, so that a `.ignore` can un-ignore what a `.gitignore` ignores.
+- Perf: finding ignore files no longer slows down quadratically in folders with many ignored subfolders.
 
 ## v3.0.10 (2026-12-28)
 ## v3.0.9 (2026-12-09)
