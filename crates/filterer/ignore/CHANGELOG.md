@@ -3,6 +3,7 @@
 ## Next (YYYY-MM-DD)
 - Implement `Filterer::precheck_event`, so unwanted filesystem events are never queued.
 - Fix: ignore files are read like Git reads them. Rules that couldn't be read are no longer an error.
+- Fix: the ignore files of Mercurial, Bazaar, Darcs, and Fossil are read in their own syntax.
 ## v7.0.8 (2026-12-28)
 ## v7.0.7 (2026-12-09)
 ## v7.0.6 (2026-10-05)
