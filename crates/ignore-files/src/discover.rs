@@ -114,7 +114,7 @@ impl From<&Path> for IgnoreFilesFromOriginArgs {
 ///
 /// This considers:
 /// - Git ignore files (`.gitignore`)
-/// - Mercurial ignore files (`.hgignore`)
+/// - Mercurial ignore files (`.hgignore`) in the `path` directory, and in the root of repositories below
 /// - Tool-generic `.ignore` files
 /// - `.git/info/exclude` files in the `path` directory only
 /// - Git configurable project ignore files (with `core.excludesFile` in `.git/config`)
@@ -277,15 +277,18 @@ pub async fn from_origin(
 						)
 						.await;
 
-						// Attempt to find a .hgignore file in the directory
-						discover_file(
-							&mut ignore_files,
-							&mut errors,
-							Some(dir.clone()),
-							Some(ProjectType::Mercurial),
-							dir.join(".hgignore"),
-						)
-						.await;
+						// Mercurial only reads the .hgignore file in the root of a repository, which
+						// isn't always the origin
+						if dir == dirs.base || is_dir(&dir.join(".hg")).await {
+							discover_file(
+								&mut ignore_files,
+								&mut errors,
+								Some(dir.clone()),
+								Some(ProjectType::Mercurial),
+								dir.join(".hgignore"),
+							)
+							.await;
+						}
 
 						// The filter lets rules added later win, so add the files that take
 						// precedence last. The explicit ignores win over the files in the origin.
@@ -475,6 +478,10 @@ pub async fn discover_file(
 			true
 		}
 	}
+}
+
+async fn is_dir(path: &Path) -> bool {
+	metadata(path).await.is_ok_and(|meta| meta.is_dir())
 }
 
 async fn find_file(path: PathBuf) -> Result<Option<PathBuf>, Error> {

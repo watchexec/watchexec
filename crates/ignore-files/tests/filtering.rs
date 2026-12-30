@@ -565,3 +565,23 @@ async fn other_systems_are_read_in_their_own_syntax() {
 		}
 	}
 }
+
+#[tokio::test]
+async fn only_the_hgignore_in_the_root_of_a_repository_is_used() {
+	let dir = TempDir::new("hgignore");
+	let root = &dir.0;
+	std::fs::create_dir_all(root.join("sub")).unwrap();
+	std::fs::create_dir_all(root.join("repository/.hg")).unwrap();
+	std::fs::create_dir_all(root.join("repository/sub")).unwrap();
+	for folder in ["", "sub", "repository", "repository/sub"] {
+		std::fs::write(root.join(folder).join(".hgignore"), "a$\n").unwrap();
+	}
+
+	let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+	assert!(errors.is_empty(), "{errors:?}");
+	let files: Vec<_> = files.into_iter().map(|file| file.path).collect();
+	assert_eq!(
+		files,
+		[root.join(".hgignore"), root.join("repository/.hgignore")]
+	);
+}

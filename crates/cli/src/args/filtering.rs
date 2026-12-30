@@ -105,7 +105,7 @@ pub struct FilteringArgs {
 	/// Supported project ignore files:
 	///
 	///   - Git: .gitignore at project root and child directories, .git/info/exclude, and the file pointed to by `core.excludesFile` in .git/config.
-	///   - Mercurial: .hgignore at project root and child directories.
+	///   - Mercurial: .hgignore at project root and in the root of repositories below.
 	///   - Bazaar: .bzrignore at project root.
 	///   - Darcs: _darcs/prefs/boring
 	///   - Fossil: .fossil-settings/ignore-glob
