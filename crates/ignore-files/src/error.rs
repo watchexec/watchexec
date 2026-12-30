@@ -20,6 +20,9 @@ pub enum Error {
 	},
 
 	/// Error received when parsing a glob fails.
+	///
+	/// Ignore files don't cause this, as they're read like Git does. It's for other globs, such as
+	/// the filters of Watchexec's filterers.
 	#[error("cannot parse glob from ignore '{file:?}': {err}")]
 	Glob {
 		/// The path to the erroring ignore file.
@@ -27,7 +30,7 @@ pub enum Error {
 
 		/// The underlying error.
 		#[source]
-		err: ignore::Error,
+		err: Box<dyn std::error::Error + Send + Sync>,
 		// TODO: extract glob error into diagnostic
 	},
 

@@ -14,8 +14,7 @@
 
 use std::path::Path;
 
-use ignore::Match;
-use ignore_files::IgnoreFilter;
+use ignore_files::{IgnoreFilter, Match};
 use tracing::{trace, trace_span};
 use watchexec::{error::RuntimeError, filter::Filterer};
 use watchexec_events::{Event, FileType, Priority};

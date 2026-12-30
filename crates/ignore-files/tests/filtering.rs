@@ -3,8 +3,7 @@ mod helpers;
 use std::path::Path;
 
 use helpers::ignore_tests::*;
-use ignore::Match;
-use ignore_files::IgnoreFilter;
+use ignore_files::{IgnoreFilter, Match};
 
 fn path_is_ignored(filter: &IgnoreFilter, path: &Path, is_dir: bool) -> bool {
 	matches!(
@@ -212,6 +211,65 @@ async fn allowlist_with_global_glob() {
 		false
 	));
 	assert!(filter.check_dir(&scoped.join("not-allowed")));
+}
+
+#[tokio::test]
+async fn rules_are_read_like_git_reads_them() {
+	let dir = TempDir::new("like-git");
+	let root = &dir.0;
+	// Starts with a byte order mark. Git never matches anything with the unclosed bracket or the
+	// backslash at the end, but still uses the other rules, also after the one that isn't UTF-8.
+	std::fs::write(
+		root.join(".gitignore"),
+		b"\xef\xbb\xbffirst\nunclosed[\nbackslash\\\n{\n*.{js,css}\n[\\]a]x\n\xe9\nlast\n",
+	)
+	.unwrap();
+
+	let (files, errors) = ignore_files::from_origin(root.as_path()).await;
+	assert!(errors.is_empty(), "{errors:?}");
+	let filter = filt(root.to_str().unwrap(), &files).await;
+	assert_eq!(filter.num_ignores(), (8, 0));
+	for (name, passes) in [
+		("first", false),
+		("unclosed[", true),
+		("backslash", true),
+		("backslash\\", true),
+		("{", false),
+		("a.js", true),
+		("a.{js,css}", false),
+		("]x", false),
+		("ax", false),
+		("last", false),
+	] {
+		// A backslash is a separator on Windows.
+		if !(cfg!(windows) && name.contains('\\')) {
+			assert_eq!(
+				!path_is_ignored(&filter, &root.join(name), false),
+				passes,
+				"{name}"
+			);
+		}
+	}
+}
+
+#[tokio::test]
+async fn match_path_with_a_scope_next_to_it() {
+	let dir = TempDir::new("beside");
+	let root = &dir.0;
+	let mut filter = filt(root.to_str().unwrap(), &[]).await;
+	filter.add_globs(&["*"], Some(&root.join("a"))).unwrap();
+	assert!(filter.match_path(&root.join("a/b"), false).is_ignore());
+	assert!(filter.match_path(&root.join("ab"), false).is_none());
+}
+
+#[tokio::test]
+async fn nothing_can_be_added_once_finished() {
+	let mut filter = filt("tree", &[file("tree/base")]).await;
+	let before = filter.num_ignores();
+	filter.finish();
+	filter.add_globs(&["*"], None).unwrap();
+	filter.add_file(&file("tree/branch/inner")).await.unwrap();
+	assert_eq!(filter.num_ignores(), before);
 }
 
 struct TempDir(std::path::PathBuf);

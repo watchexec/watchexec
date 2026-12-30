@@ -1,45 +1,186 @@
-use std::path::{Path, PathBuf};
+use std::{
+	collections::HashMap,
+	path::{Path, PathBuf},
+	sync::Arc,
+};
 
 use futures::stream::{FuturesOrdered, StreamExt};
-use ignore::{
-	gitignore::{Gitignore, GitignoreBuilder, Glob},
-	Match,
-};
-use radix_trie::{Trie, TrieCommon};
-use tokio::fs::{canonicalize, read_to_string};
+use gix_glob::{pattern, wildmatch, Pattern};
+use tokio::fs::{canonicalize, read};
 use tracing::{trace, trace_span};
 
 use crate::{simplify_path, Error, IgnoreFile};
 
+/// A rule from an ignore file, or added with [`IgnoreFilter::add_globs()`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Glob {
+	pattern: Pattern,
+	from: Arc<Path>,
+}
+
+impl Glob {
+	/// The folder that the rule applies in.
+	#[must_use]
+	pub fn from(&self) -> &Path {
+		&self.from
+	}
+
+	/// The rule as it could be written in an ignore file.
+	///
+	/// This can differ from what was in the file, for example in the escaping at the start.
+	#[must_use]
+	pub fn original(&self) -> String {
+		self.pattern.to_string()
+	}
+
+	/// Whether the rule starts with a `!`.
+	#[must_use]
+	pub fn is_whitelist(&self) -> bool {
+		self.pattern.is_negative()
+	}
+
+	/// Whether the rule is only for directories.
+	#[must_use]
+	pub const fn is_only_dir(&self) -> bool {
+		self.pattern.mode.contains(pattern::Mode::MUST_BE_DIR)
+	}
+
+	fn as_match(&self) -> Match<'_> {
+		if self.is_whitelist() {
+			Match::Whitelist(self)
+		} else {
+			Match::Ignore(self)
+		}
+	}
+}
+
+/// What the rules say about a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Match<'a> {
+	/// No rule matches.
+	None,
+	/// The path is ignored by this rule.
+	Ignore(&'a Glob),
+	/// The path is explicitly not ignored, by this rule.
+	Whitelist(&'a Glob),
+}
+
+impl Match<'_> {
+	/// Whether no rule matches.
+	#[must_use]
+	pub const fn is_none(&self) -> bool {
+		matches!(self, Self::None)
+	}
+
+	/// Whether the path is ignored.
+	#[must_use]
+	pub const fn is_ignore(&self) -> bool {
+		matches!(self, Self::Ignore(_))
+	}
+
+	/// Whether the path is explicitly not ignored.
+	#[must_use]
+	pub const fn is_whitelist(&self) -> bool {
+		matches!(self, Self::Whitelist(_))
+	}
+}
+
+/// The rules that apply in one folder.
 #[derive(Clone)]
 #[cfg_attr(feature = "full_debug", derive(Debug))]
-struct Ignore {
-	gitignore: Gitignore,
-	builder: Option<GitignoreBuilder>,
+struct Scope {
+	/// What rules with a slash are relative to.
+	base: PathBuf,
+	/// The last one that matches wins.
+	globs: Vec<Glob>,
 }
 
 #[cfg(not(feature = "full_debug"))]
-impl std::fmt::Debug for Ignore {
+impl std::fmt::Debug for Scope {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		f.debug_struct("Ignore")
-			.field("gitignore", &"ignore::gitignore::Gitignore{...}")
-			.field("builder", &"ignore::gitignore::GitignoreBuilder{...}")
+		f.debug_struct("Scope")
+			.field("base", &self.base)
+			.field("globs", &self.globs.len())
 			.finish()
+	}
+}
+
+impl Scope {
+	const fn new(base: PathBuf) -> Self {
+		Self {
+			base,
+			globs: Vec::new(),
+		}
+	}
+
+	/// Adds rules after the others, so that these take precedence.
+	fn add(&mut self, applies_in: &Path, content: &[u8]) {
+		let from: Arc<Path> = applies_in.into();
+		// Git doesn't have "precious" files, which are the other syntax that gix knows.
+		let support_precious = false;
+		self.globs
+			.extend(
+				gix_ignore::parse(content, support_precious).map(|(pattern, line, _)| {
+					trace!(%line, ?pattern, "adding ignore line");
+					Glob {
+						pattern,
+						from: from.clone(),
+					}
+				}),
+			);
+	}
+
+	/// `path` is relative to the base, with slashes.
+	fn matched(&self, path: &[u8], is_dir: bool) -> Match<'_> {
+		let name = path.iter().rposition(|byte| *byte == b'/').map(|at| at + 1);
+		self.globs
+			.iter()
+			.rev()
+			.find(|glob| {
+				glob.pattern.matches_repo_relative_path(
+					path.into(),
+					name,
+					Some(is_dir),
+					pattern::Case::Sensitive,
+					wildmatch::Mode::NO_MATCH_SLASH_LITERAL,
+				)
+			})
+			.map_or(Match::None, Glob::as_match)
+	}
+
+	fn matched_path_or_any_parents(&self, mut path: &[u8], mut is_dir: bool) -> Match<'_> {
+		loop {
+			let matched = self.matched(path, is_dir);
+			if !matched.is_none() {
+				return matched;
+			}
+			let Some(end) = path.iter().rposition(|byte| *byte == b'/') else {
+				return Match::None;
+			};
+			path = &path[..end];
+			is_dir = true;
+		}
 	}
 }
 
 /// A mutable filter dedicated to ignore files and trees of ignore files.
 ///
-/// This reads and compiles ignore files, and should be used for handling ignore files. It's created
+/// This reads ignore files, and should be used for handling ignore files. It's created
 /// with a project origin and a list of ignore files, and new ignore files can be added later
 /// (unless [`finish`](IgnoreFilter::finish()) is called).
+///
+/// All ignore files are read as Git reads a `.gitignore`. Like for Git, there are no errors in the
+/// syntax: a rule that doesn't make sense is a rule that doesn't match anything.
 ///
 /// Files are read only when construction or a mutation method is called. The filter does not monitor
 /// loaded files for edits or automatically discover new ignore files.
 #[derive(Clone, Debug)]
 pub struct IgnoreFilter {
 	origin: PathBuf,
-	ignores: Trie<String, Ignore>,
+	/// For rules which apply everywhere. These with a slash are relative to the origin.
+	global: Scope,
+	scopes: HashMap<PathBuf, Scope>,
+	finished: bool,
 }
 
 impl IgnoreFilter {
@@ -50,18 +191,16 @@ impl IgnoreFilter {
 		let requested_origin = origin.as_ref();
 		let origin = std::path::absolute(requested_origin)
 			.expect("failed to make empty ignore filter origin absolute");
-		let origin = simplify_path(&origin);
+		Self::with_origin(simplify_path(&origin))
+	}
 
-		let mut ignores = Trie::new();
-		ignores.insert(
-			origin.display().to_string(),
-			Ignore {
-				gitignore: Gitignore::empty(),
-				builder: Some(GitignoreBuilder::new(&origin)),
-			},
-		);
-
-		Self { origin, ignores }
+	fn with_origin(origin: PathBuf) -> Self {
+		Self {
+			global: Scope::new(origin.clone()),
+			origin,
+			scopes: HashMap::new(),
+			finished: false,
+		}
 	}
 
 	/// Read ignore files from disk and load them for filtering.
@@ -85,16 +224,7 @@ impl IgnoreFilter {
 		trace!(files=%files.len(), "loading file contents");
 		let (files_contents, errors): (Vec<_>, Vec<_>) = files
 			.iter()
-			.map(|file| async move {
-				trace!(?file, "loading ignore file");
-				let content = read_to_string(&file.path)
-					.await
-					.map_err(|err| Error::Read {
-						file: file.path.clone(),
-						err,
-					})?;
-				Ok((file.clone(), content))
-			})
+			.map(|file| async move { read_file(file).await.map(|content| (file, content)) })
 			.collect::<FuturesOrdered<_>>()
 			.collect::<Vec<_>>()
 			.await
@@ -113,316 +243,125 @@ impl IgnoreFilter {
 
 		// TODO: different parser/adapter for non-git-syntax ignore files?
 
-		trace!(files=%files_contents.len(), "building ignore list");
-
-		let mut ignores_trie = Trie::new();
-
-		// add builder for the root of the file system, so that we can handle global ignores and globs
-		ignores_trie.insert(
-			prefix(&origin),
-			Ignore {
-				gitignore: Gitignore::empty(),
-				builder: Some(GitignoreBuilder::new(&origin)),
-			},
-		);
-
-		let mut total_num_ignores = 0;
-		let mut total_num_whitelists = 0;
+		let mut filter = Self::with_origin(origin);
 
 		// added in reverse, as the last matching rule wins
 		for (file, content) in files_contents.into_iter().flatten().rev() {
-			let _span = trace_span!("loading ignore file", ?file).entered();
-
-			let applies_in = get_applies_in_path(&origin, &file);
-
-			let mut builder = ignores_trie
-				.get(&applies_in.display().to_string())
-				.and_then(|node| node.builder.clone())
-				.unwrap_or_else(|| GitignoreBuilder::new(&applies_in));
-
-			for line in content.lines() {
-				if line.is_empty() || line.starts_with('#') {
-					continue;
-				}
-
-				trace!(?line, "adding ignore line");
-				builder
-					.add_line(Some(applies_in.clone().clone()), line)
-					.map_err(|err| Error::Glob {
-						file: Some(file.path.clone()),
-						err,
-					})?;
-			}
-			trace!("compiling globset");
-			let compiled_builder = builder
-				.build()
-				.map_err(|err| Error::Glob { file: None, err })?;
-
-			total_num_ignores += compiled_builder.num_ignores();
-			total_num_whitelists += compiled_builder.num_whitelists();
-
-			ignores_trie.insert(
-				applies_in.display().to_string(),
-				Ignore {
-					gitignore: compiled_builder,
-					builder: Some(builder),
-				},
-			);
+			filter.add(file, &content);
 		}
 
-		trace!(
-			files=%files.len(),
-			trie=?ignores_trie,
-			ignores=%total_num_ignores,
-			allows=%total_num_whitelists,
-			"ignore files loaded and compiled",
-		);
+		let (ignores, allows) = filter.num_ignores();
+		trace!(files=%files.len(), ?filter, %ignores, %allows, "ignore files loaded");
 
-		Ok(Self {
-			origin: origin.clone(),
-			ignores: ignores_trie,
-		})
+		Ok(filter)
 	}
 
 	/// Returns the number of ignores and allowlists loaded.
 	#[must_use]
 	pub fn num_ignores(&self) -> (u64, u64) {
-		self.ignores.iter().fold((0, 0), |mut acc, (_, ignore)| {
-			acc.0 += ignore.gitignore.num_ignores();
-			acc.1 += ignore.gitignore.num_whitelists();
-			acc
-		})
+		self.scopes
+			.values()
+			.chain([&self.global])
+			.flat_map(|scope| &scope.globs)
+			.fold((0, 0), |(ignores, allows), glob| {
+				if glob.is_whitelist() {
+					(ignores, allows + 1)
+				} else {
+					(ignores + 1, allows)
+				}
+			})
 	}
 
-	/// Deletes the internal builder, to save memory.
+	/// Makes it impossible to add new ignore files.
 	///
-	/// This makes it impossible to add new ignore files without re-compiling the whole set.
-	pub fn finish(&mut self) {
-		let keys = self.ignores.keys().cloned().collect::<Vec<_>>();
-		for key in keys {
-			if let Some(ignore) = self.ignores.get_mut(&key) {
-				ignore.builder = None;
-			}
-		}
+	/// Methods that add rules do nothing after this.
+	pub const fn finish(&mut self) {
+		self.finished = true;
 	}
 
-	/// Reads and adds an ignore file, if the builder is available.
+	/// Reads and adds an ignore file, unless [`finish()`](IgnoreFilter::finish()) was called.
 	///
 	/// Does nothing silently otherwise.
 	pub async fn add_file(&mut self, file: &IgnoreFile) -> Result<(), Error> {
-		let applies_in = get_applies_in_path(&self.origin, file);
-		let applies_in_str = applies_in.display().to_string();
-
-		if self.ignores.get(&applies_in_str).is_none() {
-			self.ignores.insert(
-				applies_in_str.clone(),
-				Ignore {
-					gitignore: Gitignore::empty(),
-					builder: Some(GitignoreBuilder::new(&applies_in)),
-				},
-			);
+		if !self.finished {
+			let content = read_file(file).await?;
+			self.add(file, &content);
 		}
-
-		let Some(Ignore {
-			builder: Some(ref mut builder),
-			..
-		}) = self.ignores.get_mut(&applies_in_str)
-		else {
-			return Ok(());
-		};
-
-		trace!(?file, "reading ignore file");
-		let content = read_to_string(&file.path)
-			.await
-			.map_err(|err| Error::Read {
-				file: file.path.clone(),
-				err,
-			})?;
-
-		let _span = trace_span!("loading ignore file", ?file).entered();
-		for line in content.lines() {
-			if line.is_empty() || line.starts_with('#') {
-				continue;
-			}
-
-			trace!(?line, "adding ignore line");
-			builder
-				.add_line(Some(applies_in.clone()), line)
-				.map_err(|err| Error::Glob {
-					file: Some(file.path.clone()),
-					err,
-				})?;
-		}
-
-		self.recompile(file)?;
 
 		Ok(())
 	}
 
-	fn recompile(&mut self, file: &IgnoreFile) -> Result<(), Error> {
-		let applies_in = get_applies_in_path(&self.origin, file)
-			.display()
-			.to_string();
-
-		let Some(Ignore {
-			gitignore: compiled,
-			builder: Some(builder),
-		}) = self.ignores.get(&applies_in)
-		else {
-			return Ok(());
-		};
-
-		let pre_ignores = compiled.num_ignores();
-		let pre_allows = compiled.num_whitelists();
-
-		trace!("recompiling globset");
-		let recompiled = builder.build().map_err(|err| Error::Glob {
-			file: Some(file.path.clone()),
-			err,
-		})?;
-
-		trace!(
-			new_ignores=%(recompiled.num_ignores() - pre_ignores),
-			new_allows=%(recompiled.num_whitelists() - pre_allows),
-			"ignore file loaded and set recompiled",
-		);
-
-		self.ignores.insert(
-			applies_in,
-			Ignore {
-				gitignore: recompiled,
-				builder: Some(builder.to_owned()),
-			},
-		);
-
-		Ok(())
-	}
-
-	/// Adds some globs manually, if the builder is available.
+	/// Adds some globs manually, unless [`finish()`](IgnoreFilter::finish()) was called.
 	///
-	/// Does nothing silently otherwise.
+	/// Each is read like a line of an ignore file. Does nothing silently otherwise.
+	///
+	/// This never fails at the moment.
 	pub fn add_globs(&mut self, globs: &[&str], applies_in: Option<&PathBuf>) -> Result<(), Error> {
-		let virtual_ignore_file = IgnoreFile {
-			path: "manual glob".into(),
-			applies_in: applies_in.cloned(),
-			applies_to: None,
-		};
-		let applies_in = get_applies_in_path(&self.origin, &virtual_ignore_file);
-		let applies_in_str = applies_in.display().to_string();
-
-		if self.ignores.get(&applies_in_str).is_none() {
-			self.ignores.insert(
-				applies_in_str.clone(),
-				Ignore {
-					gitignore: Gitignore::empty(),
-					builder: Some(GitignoreBuilder::new(&applies_in)),
-				},
-			);
+		if !self.finished {
+			let virtual_ignore_file = IgnoreFile {
+				path: "manual glob".into(),
+				applies_in: applies_in.cloned(),
+				applies_to: None,
+			};
+			self.add(&virtual_ignore_file, globs.join("\n").as_bytes());
 		}
-
-		let Some(Ignore {
-			builder: Some(builder),
-			..
-		}) = self.ignores.get_mut(&applies_in_str)
-		else {
-			return Ok(());
-		};
-
-		let _span = trace_span!("loading ignore globs", ?globs).entered();
-		for line in globs {
-			if line.is_empty() || line.starts_with('#') {
-				continue;
-			}
-
-			trace!(?line, "adding ignore line");
-			builder
-				.add_line(Some(applies_in.clone()), line)
-				.map_err(|err| Error::Glob { file: None, err })?;
-		}
-
-		self.recompile(&virtual_ignore_file)?;
 
 		Ok(())
 	}
 
-	fn match_path_in_scopes(
-		&self,
-		path: &Path,
-		is_dir: bool,
-		include_parents: bool,
-	) -> Match<&Glob> {
-		let mut search_path = path;
-		loop {
-			let Some(trie_node) = self
-				.ignores
-				.get_ancestor(&search_path.display().to_string())
-			else {
-				trace!(?path, ?search_path, "no ignores for path");
-				return Match::None;
-			};
+	fn add(&mut self, file: &IgnoreFile, content: &[u8]) {
+		let _span = trace_span!("loading ignore file", ?file).entered();
+		let everywhere = prefix(&self.origin);
+		let applies_in = file
+			.applies_in
+			.as_ref()
+			.map_or_else(|| everywhere.clone(), |path| simplify_path(path));
 
-			// Unwrap will always succeed because every node has an entry.
-			let ignores = trie_node.value().unwrap();
+		let scope = if applies_in == everywhere {
+			&mut self.global
+		} else {
+			self.scopes
+				.entry(applies_in.clone())
+				.or_insert_with(|| Scope::new(applies_in.clone()))
+		};
+		scope.add(&applies_in, content);
+	}
 
-			let match_ = if path == ignores.gitignore.path() {
-				trace!(?path, ?search_path, "ignores don't apply to their own root");
-				Match::None
-			} else if include_parents && path.strip_prefix(&self.origin).is_ok() {
-				trace!(?path, ?search_path, "checking against path or parents");
-				ignores.gitignore.matched_path_or_any_parents(path, is_dir)
+	fn match_path_in_scopes(&self, path: &Path, is_dir: bool, include_parents: bool) -> Match<'_> {
+		if path.parent().is_none() {
+			// No rule is about the root of the file system.
+			return Match::None;
+		}
+
+		let in_origin = path.starts_with(&self.origin);
+		let global =
+			(prefix(path) == prefix(&self.origin) && path != self.origin).then_some(&self.global);
+		// The scope of the path itself is left out, as ignores don't apply to their own root.
+		let scopes = path
+			.ancestors()
+			.skip(1)
+			.filter_map(|folder| self.scopes.get(folder))
+			.chain(global);
+
+		for scope in scopes {
+			let relative = relative_with_slashes(&scope.base, path);
+			let matched = if include_parents && in_origin {
+				scope.matched_path_or_any_parents(&relative, is_dir)
 			} else {
-				trace!(?path, ?search_path, "checking against path only");
-				ignores.gitignore.matched(path, is_dir)
+				scope.matched(&relative, is_dir)
 			};
-
-			match match_ {
-				Match::None => {
-					trace!(
-						?path,
-						?search_path,
-						"no match found, searching for parent ignores"
-					);
-				}
-				Match::Ignore(glob) => {
-					if glob
-						.from()
-						.map_or(true, |from| path.strip_prefix(from).is_ok())
-					{
-						return Match::Ignore(glob);
-					}
-					trace!(?path, ?search_path, ?glob, "ignore match is outside scope");
-				}
-				Match::Whitelist(glob) => {
-					if glob
-						.from()
-						.map_or(true, |from| path.strip_prefix(from).is_ok())
-					{
-						return Match::Whitelist(glob);
-					}
-					trace!(
-						?path,
-						?search_path,
-						?glob,
-						"whitelist match is outside scope"
-					);
-				}
-			}
-
-			// Unwrap will always succeed because every node has an entry.
-			let trie_path = Path::new(trie_node.key().unwrap());
-			if let Some(trie_parent) = trie_path.parent() {
-				trace!(?path, ?search_path, "checking parent ignore");
-				search_path = trie_parent;
-			} else {
-				trace!(?path, ?search_path, "no parent ignore found");
-				return Match::None;
+			trace!(?path, base=?scope.base, ?matched, "checked against the rules of a folder");
+			if !matched.is_none() {
+				return matched;
 			}
 		}
+
+		Match::None
 	}
 
 	/// Match a particular path against the ignore set.
 	#[must_use]
-	pub fn match_path(&self, path: &Path, is_dir: bool) -> Match<&Glob> {
+	pub fn match_path(&self, path: &Path, is_dir: bool) -> Match<'_> {
 		let path = simplify_path(path);
 		self.match_path_in_scopes(&path, is_dir, true)
 	}
@@ -435,7 +374,7 @@ impl IgnoreFilter {
 	/// matched exactly so project and global patterns are not applied to unrelated filesystem
 	/// ancestors.
 	#[must_use]
-	pub fn match_path_or_ancestors(&self, path: &Path, is_dir: bool) -> Match<&Glob> {
+	pub fn match_path_or_ancestors(&self, path: &Path, is_dir: bool) -> Match<'_> {
 		let path = simplify_path(path);
 		let ancestors = path
 			.strip_prefix(&self.origin)
@@ -467,7 +406,7 @@ impl IgnoreFilter {
 	pub fn check_dir(&self, path: &Path) -> bool {
 		let _span = trace_span!("check_dir", ?path).entered();
 
-		trace!("checking against compiled ignore files");
+		trace!("checking against ignore files");
 		match self.match_path_or_ancestors(path, true) {
 			Match::None => {
 				trace!("no match (pass)");
@@ -485,28 +424,41 @@ impl IgnoreFilter {
 	}
 }
 
-fn get_applies_in_path(origin: &Path, ignore_file: &IgnoreFile) -> PathBuf {
-	let root_path = PathBuf::from(prefix(origin));
-	ignore_file
-		.applies_in
-		.as_ref()
-		.map_or(root_path, |p| simplify_path(p))
+async fn read_file(file: &IgnoreFile) -> Result<Vec<u8>, Error> {
+	trace!(?file, "reading ignore file");
+	read(&file.path).await.map_err(|err| Error::Read {
+		file: file.path.clone(),
+		err,
+	})
+}
+
+/// The path from `base` to `path`, with slashes on every system.
+///
+/// If `path` isn't in `base`, nothing that is relative to `base` may match, only rules for names at
+/// any depth. So there's something in front then that can't be in a path.
+fn relative_with_slashes(base: &Path, path: &Path) -> Vec<u8> {
+	let (start, relative) = path
+		.strip_prefix(base)
+		.map_or((Some(&b"\0"[..]), path), |relative| (None, relative));
+	let names = relative
+		.components()
+		.filter_map(|component| match component {
+			std::path::Component::Normal(name) => Some(name.as_encoded_bytes()),
+			_ => None,
+		});
+	start
+		.into_iter()
+		.chain(names)
+		.collect::<Vec<_>>()
+		.join(&b'/')
 }
 
 /// Gets the root component of a given path.
 ///
 /// This will be `/` on unix systems, or a Drive letter (`C:`, `D:`, etc)
-fn prefix<T: AsRef<Path>>(path: T) -> String {
-	let path = path.as_ref();
-
-	let Some(prefix) = path.components().next() else {
-		return "/".into();
-	};
-
-	match prefix {
-		std::path::Component::Prefix(prefix_component) => {
-			prefix_component.as_os_str().to_str().unwrap_or("/").into()
-		}
+fn prefix(path: &Path) -> PathBuf {
+	match path.components().next() {
+		Some(std::path::Component::Prefix(prefix)) => prefix.as_os_str().into(),
 		_ => "/".into(),
 	}
 }
