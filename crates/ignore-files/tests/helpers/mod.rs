@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ignore::{gitignore::Glob, Match};
-use ignore_files::{IgnoreFile, IgnoreFilter};
+use ignore_files::{IgnoreFile, IgnoreFilter, Match};
 
 pub mod ignore_tests {
 	pub use super::ig_file as file;
@@ -45,7 +44,7 @@ fn normalize_path(path: &str) -> PathBuf {
 }
 
 pub trait PathHarness {
-	fn check_path(&self, path: &Path, is_dir: bool) -> Match<&Glob>;
+	fn check_path(&self, path: &Path, is_dir: bool) -> Match<'_>;
 
 	fn path_pass(&self, path: &str, is_dir: bool, pass: bool) {
 		let full_path = &normalize_path(path);
@@ -57,7 +56,7 @@ pub trait PathHarness {
 		assert_eq!(
 			match result {
 				Match::None => true,
-				Match::Ignore(glob) => !glob.from().map_or(true, |f| full_path.starts_with(f)),
+				Match::Ignore(glob) => !full_path.starts_with(glob.from()),
 				Match::Whitelist(_glob) => true,
 			},
 			pass,
@@ -67,16 +66,8 @@ pub trait PathHarness {
 			if pass { "pass" } else { "fail" },
 			match result {
 				Match::None => String::from("None"),
-				Match::Ignore(glob) => format!(
-					"Ignore({})",
-					glob.from()
-						.map_or(String::new(), |f| f.display().to_string())
-				),
-				Match::Whitelist(glob) => format!(
-					"Whitelist({})",
-					glob.from()
-						.map_or(String::new(), |f| f.display().to_string())
-				),
+				Match::Ignore(glob) => format!("Ignore({})", glob.from().display()),
+				Match::Whitelist(glob) => format!("Whitelist({})", glob.from().display()),
 			},
 		);
 	}
@@ -109,7 +100,7 @@ pub trait PathHarness {
 }
 
 impl PathHarness for IgnoreFilter {
-	fn check_path(&self, path: &Path, is_dir: bool) -> Match<&Glob> {
+	fn check_path(&self, path: &Path, is_dir: bool) -> Match<'_> {
 		self.match_path(path, is_dir)
 	}
 }

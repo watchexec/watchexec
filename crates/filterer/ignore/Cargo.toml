@@ -16,7 +16,6 @@ rust-version = "1.95.0"
 edition = "2021"
 
 [dependencies]
-ignore = "0.4.18"
 tracing = "0.1.40"
 
 [dependencies.ignore-files]

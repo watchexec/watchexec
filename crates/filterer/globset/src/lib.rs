@@ -163,32 +163,41 @@ impl GlobsetFilterer {
 					.add_line(in_path.clone(), &filter)
 					.map_err(|err| Error::Glob {
 						file: in_path.clone(),
-						err,
+						err: err.into(),
 					})?;
 			}
 
 			trace!(filter=?&filter, "add filter to globset filterer");
 			filters_builder
 				.add_line(in_path.clone(), &filter)
-				.map_err(|err| Error::Glob { file: in_path, err })?;
+				.map_err(|err| Error::Glob {
+					file: in_path,
+					err: err.into(),
+				})?;
 		}
 
 		for (ignore, in_path) in ignores {
 			trace!(ignore=?&ignore, "add ignore to globset filterer");
 			ignores_builder
 				.add_line(in_path.clone(), &ignore)
-				.map_err(|err| Error::Glob { file: in_path, err })?;
+				.map_err(|err| Error::Glob {
+					file: in_path,
+					err: err.into(),
+				})?;
 		}
 
-		let filters = filters_builder
-			.build()
-			.map_err(|err| Error::Glob { file: None, err })?;
-		let folder_filters = folder_filters_builder
-			.build()
-			.map_err(|err| Error::Glob { file: None, err })?;
-		let ignores = ignores_builder
-			.build()
-			.map_err(|err| Error::Glob { file: None, err })?;
+		let filters = filters_builder.build().map_err(|err| Error::Glob {
+			file: None,
+			err: err.into(),
+		})?;
+		let folder_filters = folder_filters_builder.build().map_err(|err| Error::Glob {
+			file: None,
+			err: err.into(),
+		})?;
+		let ignores = ignores_builder.build().map_err(|err| Error::Glob {
+			file: None,
+			err: err.into(),
+		})?;
 
 		let extensions: Vec<OsString> = extensions.into_iter().collect();
 
