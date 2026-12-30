@@ -1,6 +1,9 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+
+- Fix: find the git information when building in a linked worktree, or in a subfolder of a submodule.
+
 ## v2.0.3 (2026-12-09)
 ## v2.0.2 (2026-08-24)
 

@@ -153,13 +153,19 @@ pub struct GitInfo {
 #[cfg(feature = "git")]
 impl GitInfo {
 	fn gather() -> Result<Self, String> {
-		let git_root = Self::find_git_dir(Path::new("."))
-			.ok_or_else(|| "no git repository found".to_string())?;
+		Self::gather_from(Path::new("."))
+	}
 
-		let hash =
-			Self::resolve_head(&git_root).ok_or_else(|| "could not resolve HEAD".to_string())?;
+	fn gather_from(start: &Path) -> Result<Self, String> {
+		let git_root =
+			Self::find_git_dir(start).ok_or_else(|| "no git repository found".to_string())?;
 
-		let timestamp = Self::read_commit_timestamp(&git_root, &hash)
+		let common_dir = Self::find_common_dir(&git_root);
+
+		let hash = Self::resolve_head(&git_root, &common_dir)
+			.ok_or_else(|| "could not resolve HEAD".to_string())?;
+
+		let timestamp = Self::read_commit_timestamp(&common_dir, &hash)
 			.ok_or_else(|| "could not read commit timestamp".to_string())?;
 
 		let timestamp = OffsetDateTime::from_unix_timestamp(timestamp).err_string()?;
@@ -182,11 +188,12 @@ impl GitInfo {
 			if git_dir.is_dir() {
 				return Some(git_dir);
 			}
-			// Handle git worktrees: .git can be a file containing "gitdir: <path>"
+			// In linked worktrees and submodules, .git is a file containing "gitdir: <path>", where
+			// the path can be relative to the folder that the file is in
 			if git_dir.is_file() {
 				let content = fs::read_to_string(&git_dir).ok()?;
 				if let Some(path) = content.strip_prefix("gitdir: ") {
-					return Some(PathBuf::from(path.trim()));
+					return Some(current.join(path.trim()));
 				}
 			}
 			if !current.pop() {
@@ -195,31 +202,41 @@ impl GitInfo {
 		}
 	}
 
-	fn resolve_head(git_dir: &Path) -> Option<String> {
+	/// Finds the folder with the objects and branches.
+	///
+	/// A linked worktree has its own git dir, with its own `HEAD`, but shares most of the rest with
+	/// the main worktree. Its `commondir` file has the path to that, which can be relative.
+	fn find_common_dir(git_dir: &Path) -> PathBuf {
+		std::fs::read_to_string(git_dir.join("commondir"))
+			.map_or_else(|_| git_dir.to_owned(), |path| git_dir.join(path.trim()))
+	}
+
+	fn resolve_head(git_dir: &Path, common_dir: &Path) -> Option<String> {
 		use std::fs;
 
 		let head_content = fs::read_to_string(git_dir.join("HEAD")).ok()?;
 		let head_content = head_content.trim();
 
 		if let Some(ref_path) = head_content.strip_prefix("ref: ") {
-			Self::resolve_ref(git_dir, ref_path)
+			Self::resolve_ref(git_dir, common_dir, ref_path)
 		} else {
 			// Detached HEAD - direct commit hash
 			Some(head_content.to_string())
 		}
 	}
 
-	fn resolve_ref(git_dir: &Path, ref_path: &str) -> Option<String> {
+	fn resolve_ref(git_dir: &Path, common_dir: &Path, ref_path: &str) -> Option<String> {
 		use std::fs;
 
-		// Try loose ref first
-		let ref_file = git_dir.join(ref_path);
-		if let Ok(content) = fs::read_to_string(&ref_file) {
-			return Some(content.trim().to_string());
+		// Try loose ref first. A few kinds are specific to a worktree, but branches are shared
+		for dir in [git_dir, common_dir] {
+			if let Ok(content) = fs::read_to_string(dir.join(ref_path)) {
+				return Some(content.trim().to_string());
+			}
 		}
 
 		// Try packed-refs
-		let packed_refs = git_dir.join("packed-refs");
+		let packed_refs = common_dir.join("packed-refs");
 		if let Ok(content) = fs::read_to_string(&packed_refs) {
 			for line in content.lines() {
 				if line.starts_with('#') || line.starts_with('^') {
@@ -461,5 +478,117 @@ impl GitInfo {
 			}
 		}
 		None
+	}
+}
+
+#[cfg(all(test, feature = "git"))]
+mod tests {
+	use std::{
+		fs,
+		path::{Path, PathBuf},
+		process::Command,
+	};
+
+	use super::GitInfo;
+
+	/// A folder with a `main` repository that has one commit. Removed on drop.
+	struct Fixture(PathBuf);
+
+	impl Fixture {
+		fn new(name: &str) -> Self {
+			let root = std::env::temp_dir().join(format!("bosion-{name}-{}", std::process::id()));
+			let _ = fs::remove_dir_all(&root);
+			let fixture = Self(root);
+			fs::create_dir_all(fixture.main()).unwrap();
+			git(&fixture.main(), &["init", "--quiet"]);
+			git(
+				&fixture.main(),
+				&["commit", "--quiet", "--allow-empty", "--message=first"],
+			);
+			fixture
+		}
+
+		fn main(&self) -> PathBuf {
+			self.0.join("main")
+		}
+
+		/// Adds a worktree, with a commit that the main one isn't on.
+		fn add_worktree(&self) -> PathBuf {
+			git(
+				&self.main(),
+				&["worktree", "add", "--quiet", "-b", "other", "../linked"],
+			);
+			let linked = self.0.join("linked");
+			git(
+				&linked,
+				&["commit", "--quiet", "--allow-empty", "--message=second"],
+			);
+			linked
+		}
+	}
+
+	impl Drop for Fixture {
+		fn drop(&mut self) {
+			let _ = fs::remove_dir_all(&self.0);
+		}
+	}
+
+	fn git(dir: &Path, args: &[&str]) -> String {
+		let output = Command::new("git")
+			.args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+			.args(["-c", "commit.gpgsign=false"])
+			.args(args)
+			.current_dir(dir)
+			.env_remove("GIT_DIR")
+			.env_remove("GIT_WORK_TREE")
+			.env_remove("GIT_INDEX_FILE")
+			.output()
+			.unwrap();
+		assert!(output.status.success(), "git {args:?}: {output:?}");
+		String::from_utf8(output.stdout).unwrap().trim().to_owned()
+	}
+
+	#[track_caller]
+	fn assert_finds_head(dir: &Path) {
+		let info = GitInfo::gather_from(dir).unwrap();
+		assert_eq!(info.git_hash, git(dir, &["rev-parse", "HEAD"]));
+	}
+
+	#[test]
+	fn main_worktree() {
+		let fixture = Fixture::new("main-worktree");
+		assert_finds_head(&fixture.main());
+	}
+
+	#[test]
+	fn linked_worktree() {
+		let fixture = Fixture::new("linked-worktree");
+		assert_finds_head(&fixture.add_worktree());
+	}
+
+	#[test]
+	fn linked_worktree_with_packed_refs() {
+		let fixture = Fixture::new("linked-worktree-packed-refs");
+		let linked = fixture.add_worktree();
+		git(&linked, &["pack-refs", "--all"]);
+		assert_finds_head(&linked);
+	}
+
+	#[test]
+	fn linked_worktree_with_detached_head() {
+		let fixture = Fixture::new("linked-worktree-detached");
+		let linked = fixture.add_worktree();
+		git(&linked, &["checkout", "--quiet", "--detach"]);
+		assert_finds_head(&linked);
+	}
+
+	#[test]
+	fn relative_gitdir_as_in_a_submodule() {
+		let fixture = Fixture::new("relative-gitdir");
+		let module = fixture.0.join("module");
+		fs::create_dir_all(module.join("src")).unwrap();
+		fs::write(module.join(".git"), "gitdir: ../main/.git\n").unwrap();
+		assert_finds_head(&module);
+		assert_finds_head(&module.join("src"));
 	}
 }
