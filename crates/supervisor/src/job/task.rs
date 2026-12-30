@@ -396,6 +396,9 @@ pub fn start_job(command: Arc<Command>) -> (Job, JoinHandle<()>) {
 										}
 									}
 
+									// This is that restart, so there's none left to do once the new run ends.
+									on_end_restart = None;
+
 									let mut spawnable = command.to_spawnable();
 									previous_run = Some(command_state.reset());
 									spawn_hook

@@ -127,3 +127,21 @@ async fn a_command_that_ends_does_not_wait_for_what_it_left_running() {
 	assert!(start.elapsed() < Duration::from_secs(2));
 	job.stop().await;
 }
+
+#[tokio::test]
+async fn a_restart_beyond_the_grace_period_only_restarts_once() {
+	let dir = Dir::new("once");
+	let job = job(
+		&dir.0,
+		"if [ -e again ]; then echo second >> log; else touch again; trap '' TERM; \
+		echo first >> log; for i in $(seq 200); do sleep 0.05; done; fi",
+	);
+	job.start().await;
+	dir.wait_for("first").await;
+
+	job.try_restart_with_signal(Signal::Terminate, Duration::from_millis(200))
+		.await;
+	dir.wait_for("second").await;
+	sleep(Duration::from_millis(500)).await;
+	assert_eq!(dir.log(), "first\nsecond\n");
+}
