@@ -147,6 +147,8 @@ pub mod job;
 
 #[cfg(all(target_os = "macos", not(test)))]
 mod fork;
+#[cfg(unix)]
+mod group;
 
 #[cfg(unix)]
 mod foreground;

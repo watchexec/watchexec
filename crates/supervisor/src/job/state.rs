@@ -141,9 +141,19 @@ impl CommandState {
 		}
 	}
 
-	pub(crate) async fn wait(&mut self) -> std::io::Result<bool> {
+	/// Wait for the command to end.
+	///
+	/// While the command is being stopped, `stopping_group` is its process group. Then this waits for
+	/// everything in the group: a shell usually dies of the signal at once, but what it runs can take
+	/// longer.
+	pub(crate) async fn wait(&mut self, stopping_group: Option<u32>) -> std::io::Result<bool> {
 		if let Self::Running { child, started } = self {
 			let end = child.wait().await?;
+			if let Some(group) = stopping_group {
+				trace!(%group, "command ended, waiting for the rest of its group");
+				#[cfg(unix)]
+				crate::group::wait_until_empty(group).await;
+			}
 			*self = Self::Finished {
 				status: end.into(),
 				started: *started,

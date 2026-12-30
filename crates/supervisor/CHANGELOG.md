@@ -1,6 +1,7 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+- Fix: a graceful stop or restart now waits for everything in the command's process group or session, and kills what's left after the grace period. Before, it only waited for the shell, which often stops before what it runs ([#716](https://github.com/watchexec/watchexec/issues/716))
 ## v6.0.2 (2026-12-28)
 - Fix: on macOS, commands were sometimes killed before they started, when spawned as Watchexec was starting up ([#1030](https://github.com/watchexec/watchexec/issues/1030))
 
