@@ -449,25 +449,29 @@ impl IgnoreFilter {
 	#[must_use]
 	pub fn match_path_or_ancestors(&self, path: &Path, is_dir: bool) -> Match<'_> {
 		let path = simplify_path(path);
-		let ancestors = path
-			.strip_prefix(&self.origin)
-			.ok()
-			.map(|_| {
-				path.ancestors()
-					.skip(1)
-					.take_while(|ancestor| ancestor.starts_with(&self.origin))
-					.collect::<Vec<_>>()
-			})
-			.unwrap_or_default();
+		let Ok(in_origin) = path.strip_prefix(&self.origin) else {
+			return self.match_path_in_scopes(&path, is_dir, false);
+		};
+		let origin_level = in_origin.components().count();
 
-		for ancestor in ancestors.into_iter().rev() {
-			if let Match::Ignore(glob) = self.match_path_in_scopes(ancestor, true, false) {
-				trace!(?path, ?ancestor, ?glob, "ancestor is ignored");
-				return Match::Ignore(glob);
+		let scopes: Vec<_> = path
+			.ancestors()
+			.enumerate()
+			.skip(1)
+			.filter_map(|(level, folder)| Some((level, self.scopes.get(folder)?)))
+			.chain([(origin_level, &self.global)])
+			.map(|(level, scope)| (level, scope, relative_with_slashes(&scope.base, &path)))
+			.collect();
+
+		for level in (1..=origin_level).rev() {
+			let matched = match_at_level(&scopes, level, true);
+			if matched.is_ignore() {
+				trace!(?path, level, ?matched, "ancestor is ignored");
+				return matched;
 			}
 		}
 
-		self.match_path_in_scopes(&path, is_dir, false)
+		match_at_level(&scopes, 0, is_dir)
 	}
 
 	/// Check a particular folder path against the ignore set.
@@ -495,6 +499,25 @@ impl IgnoreFilter {
 			}
 		}
 	}
+}
+
+/// Match the ancestor which is `level` folders above a path.
+///
+/// The scopes are in order of precedence. Each is with its own level, and the path relative to it.
+fn match_at_level<'a>(
+	scopes: &[(usize, &'a Scope, Vec<u8>)],
+	level: usize,
+	is_dir: bool,
+) -> Match<'a> {
+	scopes
+		.iter()
+		.filter(|(scope_level, ..)| *scope_level > level)
+		.map(|(_, scope, path)| {
+			let ancestor = path.rsplitn(level + 1, |byte| *byte == b'/').last();
+			scope.matched(ancestor.unwrap_or_default(), is_dir)
+		})
+		.find(|matched| !matched.is_none())
+		.unwrap_or(Match::None)
 }
 
 async fn read_file(file: &IgnoreFile) -> Result<Vec<u8>, Error> {
@@ -538,7 +561,54 @@ fn prefix(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-	use super::IgnoreFilter;
+	use super::{IgnoreFilter, Match};
+
+	#[test]
+	fn matches_like_checking_each_ancestor_from_the_top() {
+		let origin = std::env::current_dir().unwrap().join("origin");
+		let mut filter = IgnoreFilter::empty(&origin);
+		filter.add_globs(&["*.log", "/c", "b/a"], None).unwrap();
+		for (folder, globs) in [
+			("..", &["origin/b/y", "*.up"][..]),
+			("", &["target/", "!kept.log", "a/b/c"]),
+			("a", &["/x", "!/y", "c/"]),
+			("a/b", &["!x", "/c/y"]),
+		] {
+			let folder = origin.join(folder);
+			filter.add_globs(globs, Some(&folder)).unwrap();
+		}
+
+		let names = [
+			"a", "b", "c", "x", "y", "target", "kept.log", "f.log", "f.up",
+		];
+		let mut paths = vec![origin.with_file_name("f.up"), origin.clone()];
+		let mut parents = vec![origin.clone()];
+		for _ in 0..4 {
+			parents = parents
+				.iter()
+				.flat_map(|parent| names.map(|name| parent.join(name)))
+				.collect();
+			paths.extend_from_slice(&parents);
+		}
+
+		for path in &paths {
+			for is_dir in [false, true] {
+				let mut ancestors: Vec<_> = path.ancestors().skip(1).collect();
+				ancestors.retain(|ancestor| ancestor.starts_with(&origin));
+				let expected = ancestors
+					.into_iter()
+					.rev()
+					.map(|ancestor| filter.match_path_in_scopes(ancestor, true, false))
+					.find(Match::is_ignore)
+					.unwrap_or_else(|| filter.match_path_in_scopes(path, is_dir, false));
+				assert_eq!(
+					filter.match_path_or_ancestors(path, is_dir),
+					expected,
+					"{path:?}"
+				);
+			}
+		}
+	}
 
 	#[tokio::test]
 	async fn handle_relative_paths() {
