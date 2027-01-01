@@ -1,6 +1,8 @@
 # Changelog
 
 ## Next (YYYY-MM-DD)
+## v3.1.0 (2027-01-01)
+## Next (YYYY-MM-DD)
 
 - Fix: in `IgnoreFilter::new()`, earlier ignore files now override later ones in the same scope, instead of precedence depending on the order their reads finish.
 - Fix: order discovered ignore files by precedence (explicit `--ignore-file` flags with later flags winning, `.ignore` over `.gitignore` over `.git/info/exclude`, and app-specific ignores over global git ignores).
