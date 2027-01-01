@@ -2,7 +2,6 @@
 
 ## Next (YYYY-MM-DD)
 ## v8.6.0 (2027-01-01)
-## Next (YYYY-MM-DD)
 - Fix: use far less CPU when many files are created or removed, or in a rescan, where directories are watched separately.
 - Fix: keep filesystem events which arrive faster than they can be handled, instead of dropping them.
 - Add `Filterer::precheck_event` to discard unwanted filesystem events before they're queued, which saves memory and time in large bursts.
