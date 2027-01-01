@@ -673,6 +673,12 @@ Watch lib and src directories for changes, rebuilding each time:
     by repeating the option. Events that are not from files (e.g.
     signals, keyboard events) will pass through untouched.
 
+    A pattern which names a folder, like \'src\' or \'src/\', also
+    matches everything inside it. If it ends with a wildcard, like
+    \'src/\*\', it only matches what\'s directly in the folder; use
+    \'src/\*\*\' for everything inside the folder but not the folder
+    itself.
+
     A literal path relative to the project origin can select a file
     excluded by an ignore file. For example, with \'\*.foo\' in
     .gitignore, \'-f thisone.foo\' selects just that file at the project
@@ -876,8 +882,9 @@ Watch lib and src directories for changes, rebuilding each time:
     \$HOME/.watchexec/ignore.
 
     Like for project files, Git and Bazaar global files will only be
-    used for the corresponding VCS as used in the project, and all of
-    these files are read as Git ignore patterns.
+    used for the corresponding VCS as used in the project. Bazaar\'s
+    file is read in its own syntax, and all others as Git ignore
+    patterns.
 
 **\--no-meta**
 
@@ -902,9 +909,10 @@ Watch lib and src directories for changes, rebuilding each time:
 
     \- Git: .gitignore at project root and child directories,
     .git/info/exclude, and the file pointed to by \`core.excludesFile\`
-    in .git/config. - Mercurial: .hgignore at project root and child
-    directories. - Bazaar: .bzrignore at project root. - Darcs:
-    \_darcs/prefs/boring - Fossil: .fossil-settings/ignore-glob -
+    in .git/config. - Mercurial: .hgignore at project root and in the
+    root of repositories below. - Bazaar: .bzrignore at project root. -
+    Darcs: \_darcs/prefs/boring, and the file set with \'darcs setpref
+    boringfile\'. - Fossil: .fossil-settings/ignore-glob -
     Ripgrep/Watchexec/generic: .ignore at project root and child
     directories.
 
@@ -913,13 +921,11 @@ Watch lib and src directories for changes, rebuilding each time:
     project/origin. For example, a .bzrignore in a Git repository will
     be discarded.
 
-    All of these files are read as Git ignore patterns, whichever tool
-    they belong to. Other syntaxes are not supported, so Mercurial and
-    Darcs regular expressions, Mercurial \'syntax:\' lines, and
-    Fossil\'s comma-separated globs will not match as they would in
-    those tools. To work around this, use \'\--no-vcs-ignore\' and write
-    the patterns in Git ignore syntax to a file passed with
-    \'\--ignore-file\'.
+    Each file is read in the syntax of the tool it belongs to, and
+    \'.ignore\' files as Git ignore patterns. In Mercurial\'s files,
+    \'include:\' and \'subinclude:\' are not supported, and neither are
+    regular expressions with look-around or backreferences: these rules
+    are left out.
 
 **\--no-vcs-ignore**
 
@@ -1101,7 +1107,7 @@ help.
 
 # VERSION
 
-v2.10.0
+v2.11.0
 
 # AUTHORS
 
